@@ -1211,7 +1211,23 @@
 
   let browsePath = '';
 
+  function isDesktopApp() {
+    return typeof window.desktop !== 'undefined' && window.desktop?.isElectron;
+  }
+
   async function openFolderModal() {
+    // Electron: native folder picker (faster / more familiar)
+    if (isDesktopApp() && typeof window.desktop.pickFolder === 'function') {
+      try {
+        const folder = await window.desktop.pickFolder();
+        if (folder) await confirmOpenFolder(folder);
+      } catch (e) {
+        console.error(e);
+        alert('打开文件夹失败：' + (e.message || e));
+      }
+      return;
+    }
+
     el.folderModal.hidden = false;
     el.folderPathInput.value = state.workspace || localStorage.getItem('md-last-workspace') || '';
     try {
@@ -1561,6 +1577,13 @@
     setupSidebarResizer();
     bindEvents();
     connectWs();
+
+    // Electron menu: 文件 → 打开文件夹
+    if (isDesktopApp() && typeof window.desktop.onOpenFolder === 'function') {
+      window.desktop.onOpenFolder((folder) => {
+        if (folder) confirmOpenFolder(folder).catch((e) => alert(e.message));
+      });
+    }
 
     // one empty pane structure ready
     createPane();

@@ -9,6 +9,8 @@
 
 ## 快速开始
 
+### 浏览器模式
+
 ```powershell
 cd D:\AIBuilder\markdowedit
 npm install
@@ -18,6 +20,29 @@ npm start
 浏览器打开：**http://127.0.0.1:3456**
 
 端口可通过环境变量 `PORT` 修改。
+
+### 桌面应用（Electron）
+
+```powershell
+# 开发运行
+npm run electron
+
+# 打包 Windows 安装包 + 便携版
+npm run dist
+```
+
+打包产物在 `release/` 目录：
+
+| 文件 | 说明 |
+|------|------|
+| `Markdown本地编辑器-1.1.0-x64.exe` | NSIS 安装程序 |
+| `Markdown本地编辑器-1.1.0-portable.exe` | 便携版（免安装） |
+
+桌面版特性：
+
+- 独立窗口，系统菜单栏
+- 原生「打开文件夹」对话框
+- 内置本地服务（自动选空闲端口，不占用 3456）
 
 ## Gitflow
 
