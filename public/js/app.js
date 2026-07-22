@@ -13,10 +13,12 @@
     activePaneId: null,
     editorMode: localStorage.getItem('md-mode') || 'ir', // ir | wysiwyg | sv
     theme: localStorage.getItem('md-theme') || 'dark',
-    // File explorer | Outline (content-left) | Editor — each hideable
+    // File explorer hideable; outline: hover-reveal, pin to keep
     sidebarCollapsed: localStorage.getItem('md-sidebar') === '1',
-    outlineCollapsed: localStorage.getItem('md-outline') === '1',
+    outlinePinned: localStorage.getItem('md-outline-pin') === '1',
+    outlineHover: false,
     suppressFs: false,
+    outlineLeaveTimer: null,
     contextTarget: null,
     ws: null,
     searchTimer: null,
@@ -40,6 +42,8 @@
     sidebar: $('#sidebar'),
     outlinePanel: $('#outline-panel'),
     outlineList: $('#outline-list'),
+    outlineHotEdge: $('#outline-hot-edge'),
+    outlinePin: $('#outline-pin'),
     winControls: $('#win-controls'),
     folderModal: $('#folder-modal'),
     folderPathInput: $('#folder-path-input'),
@@ -342,7 +346,81 @@
 
   function applyChromeVisibility() {
     el.sidebar?.classList.toggle('collapsed', state.sidebarCollapsed);
-    el.outlinePanel?.classList.toggle('collapsed', state.outlineCollapsed);
+    applyOutlineVisibility();
+  }
+
+  function isOutlineOpen() {
+    return state.outlinePinned || state.outlineHover;
+  }
+
+  function applyOutlineVisibility() {
+    const open = isOutlineOpen();
+    el.outlinePanel?.classList.toggle('is-open', open);
+    el.outlinePanel?.classList.toggle('is-pinned', state.outlinePinned);
+    el.outlineHotEdge?.classList.toggle('disabled', state.outlinePinned);
+    if (el.outlinePin) {
+      el.outlinePin.textContent = state.outlinePinned ? '«' : '📌';
+      el.outlinePin.title = state.outlinePinned ? '取消固定并隐藏' : '固定打开大纲';
+    }
+    if (open) updateOutline();
+  }
+
+  function setOutlineHover(on) {
+    if (state.outlinePinned) {
+      state.outlineHover = false;
+      applyOutlineVisibility();
+      return;
+    }
+    state.outlineHover = on;
+    applyOutlineVisibility();
+  }
+
+  function pinOutline() {
+    if (state.outlinePinned) {
+      state.outlinePinned = false;
+      state.outlineHover = false;
+    } else {
+      state.outlinePinned = true;
+      state.outlineHover = false;
+    }
+    localStorage.setItem('md-outline-pin', state.outlinePinned ? '1' : '0');
+    applyOutlineVisibility();
+  }
+
+  function setupOutlineHover() {
+    const edge = el.outlineHotEdge;
+    const panel = el.outlinePanel;
+    if (!edge || !panel) return;
+
+    const clearLeave = () => {
+      if (state.outlineLeaveTimer) {
+        clearTimeout(state.outlineLeaveTimer);
+        state.outlineLeaveTimer = null;
+      }
+    };
+
+    const scheduleHide = () => {
+      if (state.outlinePinned) return;
+      clearLeave();
+      state.outlineLeaveTimer = setTimeout(() => setOutlineHover(false), 220);
+    };
+
+    edge.addEventListener('mouseenter', () => {
+      clearLeave();
+      setOutlineHover(true);
+    });
+    edge.addEventListener('mouseleave', scheduleHide);
+
+    panel.addEventListener('mouseenter', () => {
+      clearLeave();
+      setOutlineHover(true);
+    });
+    panel.addEventListener('mouseleave', scheduleHide);
+
+    el.outlinePin?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      pinOutline();
+    });
   }
 
   function createPane() {
@@ -926,10 +1004,8 @@
   }
 
   function toggleOutlinePanel() {
-    state.outlineCollapsed = !state.outlineCollapsed;
-    localStorage.setItem('md-outline', state.outlineCollapsed ? '1' : '0');
-    applyChromeVisibility();
-    if (!state.outlineCollapsed) updateOutline();
+    // Keyboard: toggle pin (open fixed / hide)
+    pinOutline();
   }
 
   // ───────── Global search (overlay) ─────────
@@ -1331,7 +1407,6 @@
 
   function setupSidebarResizer() {
     setupColumnResizer('#sidebar-resizer', '#sidebar', '--sidebar-width', 'md-sidebar-w', 160, 420);
-    setupColumnResizer('#outline-resizer', '#outline-panel', '--outline-width', 'md-outline-w', 140, 360);
   }
 
   function setupWindowControls() {
@@ -1405,8 +1480,6 @@
       applyTheme(state.theme === 'dark' ? 'light' : 'dark')
     );
     $('#btn-toggle-sidebar')?.addEventListener('click', toggleSidebar);
-    $('#btn-toggle-outline')?.addEventListener('click', toggleOutlinePanel);
-    $('#outline-collapse')?.addEventListener('click', toggleOutlinePanel);
     $('#btn-save')?.addEventListener('click', () => saveActive());
     $('#btn-open-folder')?.addEventListener('click', openFolderModal);
     $('#btn-welcome-open')?.addEventListener('click', openFolderModal);
@@ -1544,6 +1617,7 @@
     if (el.statusMode) el.statusMode.textContent = state.editorMode.toUpperCase();
 
     setupSidebarResizer();
+    setupOutlineHover();
     setupWindowControls();
     bindEvents();
     connectWs();

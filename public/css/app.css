@@ -263,121 +263,163 @@ body:not(.is-electron) .win-controls { display: none !important; }
 }
 .tree-children.collapsed { display: none; }
 
-.sidebar-resizer,
-.outline-resizer {
+.sidebar-resizer {
   width: 3px;
   cursor: col-resize;
   flex-shrink: 0;
   background: transparent;
 }
 .sidebar-resizer:hover,
-.sidebar-resizer.dragging,
-.outline-resizer:hover,
-.outline-resizer.dragging {
+.sidebar-resizer.dragging {
   background: color-mix(in srgb, var(--fg-accent) 45%, transparent);
 }
 .sidebar.collapsed + .sidebar-resizer { display: none; }
-.outline-panel.collapsed + .outline-resizer { display: none; }
 
-/* ─── Outline panel (left of content, reference style) ─── */
-.outline-panel {
-  width: var(--outline-width);
-  min-width: 140px;
-  max-width: 360px;
-  /* 与内容区同色，不要 #f8f8f8 / sidebar 灰底 */
-  background: var(--bg);
-  border-right: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  flex-shrink: 0;
-  user-select: none;
-}
-
-.outline-panel.collapsed { display: none; }
-
-.outline-head {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  padding: 6px 6px 2px;
-  flex-shrink: 0;
-  min-height: 28px;
-}
-
-.outline-collapse {
-  width: 24px;
-  height: 24px;
-  border-radius: 4px;
-  color: var(--fg-muted);
-  font-size: 12px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-.outline-collapse:hover {
-  background: var(--bg-hover);
-  color: var(--fg);
-}
-
-.outline-list {
-  flex: 1;
-  overflow: auto;
-  padding: 4px 0 16px;
-}
-
-/* Hierarchical TOC like the reference screenshot */
-.outline-item {
-  display: block;
-  width: 100%;
-  text-align: left;
-  padding: 5px 12px;
-  font-size: 12.5px;
-  color: var(--fg-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  line-height: 1.45;
-  border-left: 2px solid transparent;
-}
-.outline-item:hover {
-  color: var(--fg);
-  background: var(--bg-hover);
-}
-.outline-item.active {
-  color: var(--fg);
-  border-left-color: var(--fg-accent);
-  background: color-mix(in srgb, var(--fg-accent) 12%, transparent);
-}
-.outline-item.l1 {
-  padding-left: 12px;
-  font-weight: 600;
-  color: var(--fg);
-  margin-top: 6px;
-}
-.outline-item.l1:first-child { margin-top: 0; }
-.outline-item.l2 { padding-left: 22px; }
-.outline-item.l3 { padding-left: 32px; font-size: 12px; }
-.outline-item.l4,
-.outline-item.l5,
-.outline-item.l6 {
-  padding-left: 42px;
-  font-size: 11.5px;
-  color: var(--fg-muted);
-}
-.outline-empty {
-  padding: 12px;
-  color: var(--fg-muted);
-  font-size: 11px;
-}
-
-/* ─── Editor ─── */
+/* ─── Editor + seamless outline (no border, fused with content) ─── */
 .editor-area {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: row;
+  background: var(--bg);
+  position: relative;
+}
+
+.editor-main {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
   background: var(--bg);
   position: relative;
+}
+
+/* Hot edge: hover left of content to reveal outline */
+.outline-hot-edge {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 18px;
+  z-index: 8;
+  background: transparent;
+}
+.outline-hot-edge.disabled {
+  display: none;
+}
+
+/* Outline: same bg as content, no border, no visual frame */
+.outline-panel {
+  width: 0;
+  max-width: 0;
+  min-width: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  background: var(--bg);
+  border: none;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  user-select: none;
+  transition: width 0.18s ease, max-width 0.18s ease, opacity 0.15s ease;
+}
+
+.outline-panel.is-open {
+  width: var(--outline-width);
+  max-width: 360px;
+  min-width: 160px;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* Pin control: hidden by default, show only when hovering outline */
+.outline-head {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 8px 8px 0;
+  flex-shrink: 0;
+  min-height: 28px;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+  pointer-events: none;
+}
+.outline-panel.is-open:hover .outline-head {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.outline-pin {
+  width: 26px;
+  height: 26px;
+  border-radius: 4px;
+  color: var(--fg-muted);
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+.outline-pin:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.outline-panel.is-pinned .outline-pin {
+  color: var(--fg-accent);
+}
+
+.outline-list {
+  flex: 1;
+  overflow: auto;
+  padding: 4px 8px 24px 4px;
+  background: transparent;
+}
+
+/* Hierarchical TOC — no frame, just text in content canvas */
+.outline-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 5px 10px;
+  font-size: 12.5px;
+  color: var(--fg-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.5;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+}
+.outline-item:hover {
+  color: var(--fg);
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
+}
+.outline-item.active {
+  color: var(--fg-accent);
+  background: color-mix(in srgb, var(--fg-accent) 10%, transparent);
+}
+.outline-item.l1 {
+  padding-left: 10px;
+  font-weight: 600;
+  color: var(--fg);
+  margin-top: 6px;
+}
+.outline-item.l1:first-child { margin-top: 0; }
+.outline-item.l2 { padding-left: 20px; }
+.outline-item.l3 { padding-left: 30px; font-size: 12px; }
+.outline-item.l4,
+.outline-item.l5,
+.outline-item.l6 {
+  padding-left: 40px;
+  font-size: 11.5px;
+  color: var(--fg-muted);
+}
+.outline-empty {
+  padding: 12px 10px;
+  color: var(--fg-muted);
+  font-size: 11px;
 }
 
 .tabs {

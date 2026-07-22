@@ -14,7 +14,6 @@
     <header class="titlebar" id="titlebar">
       <div class="titlebar-drag">
         <button type="button" class="ghost-btn sm" id="btn-toggle-sidebar" title="资源管理器 (Ctrl+B)">☰</button>
-        <button type="button" class="ghost-btn sm" id="btn-toggle-outline" title="大纲 (Ctrl+Shift+O)">☰≡</button>
         <span class="doc-title" id="window-title"></span>
         <span class="dirty-dot" id="dirty-dot" hidden>●</span>
       </div>
@@ -57,25 +56,28 @@
       </aside>
       <div class="sidebar-resizer" id="sidebar-resizer" title="拖动调整宽度"></div>
 
-      <!-- 2) Outline — left of content (like Typora / reference) -->
-      <aside class="outline-panel" id="outline-panel">
-        <div class="outline-head">
-          <button type="button" class="outline-collapse" id="outline-collapse" title="收起大纲">«</button>
-        </div>
-        <div class="outline-list" id="outline-list">
-          <div class="outline-empty">—</div>
-        </div>
-      </aside>
-      <div class="outline-resizer" id="outline-resizer" title="拖动调整宽度"></div>
-
-      <!-- 3) Writing surface -->
+      <!-- Content + seamless outline (no chrome, hover to reveal) -->
       <section class="editor-area" id="editor-area">
-        <div class="tabs" id="tabs" hidden></div>
-        <div class="welcome" id="welcome">
-          <p class="welcome-quiet">打开文件夹开始写作</p>
-          <p class="welcome-keys"><kbd>Ctrl</kbd>+<kbd>O</kbd> 打开 · <kbd>Ctrl</kbd>+<kbd>B</kbd> 文件 · <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> 大纲</p>
+        <!-- Invisible hot edge: hover left of content to peek outline -->
+        <div class="outline-hot-edge" id="outline-hot-edge" title=""></div>
+
+        <aside class="outline-panel" id="outline-panel" aria-label="大纲">
+          <div class="outline-head">
+            <button type="button" class="outline-pin" id="outline-pin" title="固定大纲">📌</button>
+          </div>
+          <div class="outline-list" id="outline-list">
+            <div class="outline-empty">—</div>
+          </div>
+        </aside>
+
+        <div class="editor-main" id="editor-main">
+          <div class="tabs" id="tabs" hidden></div>
+          <div class="welcome" id="welcome">
+            <p class="welcome-quiet">打开文件夹开始写作</p>
+            <p class="welcome-keys"><kbd>Ctrl</kbd>+<kbd>O</kbd> 打开 · <kbd>Ctrl</kbd>+<kbd>B</kbd> 文件 · <kbd>Ctrl</kbd>+<kbd>S</kbd> 保存</p>
+          </div>
+          <div class="panes" id="panes" hidden></div>
         </div>
-        <div class="panes" id="panes" hidden></div>
       </section>
     </div>
 

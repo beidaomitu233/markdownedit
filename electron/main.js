@@ -56,7 +56,7 @@ function createMenu() {
           click: () => mainWindow?.webContents.send('desktop:command', 'toggle-sidebar'),
         },
         {
-          label: '大纲',
+          label: '固定 / 隐藏大纲',
           accelerator: 'CmdOrCtrl+Shift+O',
           click: () => mainWindow?.webContents.send('desktop:command', 'toggle-outline'),
         },
