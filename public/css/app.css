@@ -657,13 +657,13 @@ body:not(.is-electron) .win-controls { display: none !important; }
   overflow: visible !important;
 }
 
-/* Flat document canvas — not a nested card */
+/* Document canvas: ≤70% of content pane, centered */
 .vditor-host .vditor-ir pre.vditor-reset,
 .vditor-host .vditor-wysiwyg pre.vditor-reset {
-  max-width: none !important;
-  width: 100% !important;
-  margin: 0 !important;
-  padding: 28px 48px 120px 40px !important;
+  max-width: 70% !important;
+  width: 70% !important;
+  margin: 0 auto !important;
+  padding: 36px 8px 120px !important;
   box-sizing: border-box !important;
   font-family: var(--font-editor) !important;
   font-size: 16px !important;
@@ -672,6 +672,14 @@ body:not(.is-electron) .win-controls { display: none !important; }
   background: transparent !important;
   box-shadow: none !important;
   border: none !important;
+}
+
+/* Hide corrupted/duplicate code previews if any slip through */
+.vditor-host .vditor-wysiwyg__preview {
+  display: none !important;
+}
+.vditor-host .vditor-copy {
+  display: none !important;
 }
 
 .vditor-host .vditor-wysiwyg h1,
@@ -702,11 +710,17 @@ body:not(.is-electron) .win-controls { display: none !important; }
   font-size: 0.9em;
 }
 
-/* Fenced code blocks — keep language highlight colors from hljs */
+/* Fenced code blocks — single editor surface, Vditor hljs only */
+.vditor-host .vditor-wysiwyg div[data-type="code-block"],
+.vditor-host .vditor-wysiwyg .vditor-wysiwyg__block[data-type="code-block"] {
+  background: var(--bg-code) !important;
+  border-radius: 8px !important;
+  border: 1px solid var(--border-soft) !important;
+  margin: 1em 0 !important;
+  overflow: hidden;
+}
 .vditor-host .vditor-wysiwyg pre,
-.vditor-host .vditor-ir pre,
-.vditor-host pre.hljs,
-.vditor-host pre > code.hljs {
+.vditor-host .vditor-ir pre {
   background: var(--bg-code) !important;
   border-radius: 8px !important;
   border: 1px solid var(--border-soft) !important;
@@ -715,16 +729,20 @@ body:not(.is-electron) .win-controls { display: none !important; }
   font-family: var(--font-mono) !important;
   font-size: 13.5px !important;
   line-height: 1.55 !important;
+  white-space: pre-wrap !important;
+  word-break: normal !important;
 }
-/* Do NOT force monochrome on token spans */
-.vditor-host pre code.hljs,
-.vditor-host pre code.hljs * {
+.vditor-host .vditor-wysiwyg pre code,
+.vditor-host .vditor-ir pre code {
   background: transparent !important;
-}
-.vditor-host pre code.hljs {
   padding: 0 !important;
   border: none !important;
-  color: inherit;
+  font-family: inherit !important;
+  white-space: inherit !important;
+}
+/* Preserve hljs token colors when Vditor applies them */
+.vditor-host pre code.hljs span {
+  background: transparent !important;
 }
 
 /* Blockquote / tables / lists — standard md look */
