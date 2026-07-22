@@ -817,8 +817,9 @@
           toc: true,
           mark: true,
           sanitize: false,
-          codeBlockPreview: true,
-          mathBlockPreview: true,
+          // false: avoid vditor-wysiwyg__preview duplicate code boxes on click
+          codeBlockPreview: false,
+          mathBlockPreview: false,
         },
         actions: [],
       },
@@ -833,10 +834,7 @@
       },
       input() {
         onVditorInput(pane);
-        requestAnimationFrame(() => {
-          fixRenderedImages(pane);
-          enhanceCodeBlocks(pane);
-        });
+        requestAnimationFrame(() => fixRenderedImages(pane));
       },
       after() {
         const root = mount;
@@ -860,42 +858,34 @@
           },
           true
         );
+        // Strip any leftover preview shells (from older sessions / corrupt DOM)
+        stripBrokenCodePreviews(pane);
         fixRenderedImages(pane);
-        enhanceCodeBlocks(pane);
         updateOutline();
       },
     });
   }
 
-  /** Ensure fenced code blocks get language class + hljs colors */
-  function enhanceCodeBlocks(pane) {
+  /**
+   * Remove Vditor code-block preview shells that cause duplicate boxes
+   * and corrupted line breaks (vditor-wysiwyg__preview).
+   * Do NOT run hljs.highlightElement on live contenteditable nodes.
+   */
+  function stripBrokenCodePreviews(pane) {
     if (!pane?.host) return;
-    const root = pane.host;
-    root.querySelectorAll('pre code').forEach((code) => {
-      // language-xxx from Vditor or class="language-js"
-      if (!code.className || !/language-|hljs/.test(code.className)) {
-        const lang =
-          code.getAttribute('data-language') ||
-          code.parentElement?.getAttribute('data-language') ||
-          '';
-        if (lang) code.classList.add(`language-${lang}`, 'hljs');
-        else code.classList.add('hljs');
-      } else if (!code.classList.contains('hljs')) {
-        code.classList.add('hljs');
-      }
-      if (typeof hljs !== 'undefined' && !code.dataset.hljsDone) {
-        try {
-          // Only highlight if not already tokenized
-          if (!code.querySelector('.hljs-keyword, .hljs-string, .hljs-comment')) {
-            hljs.highlightElement(code);
-          }
-          code.dataset.hljsDone = '1';
-        } catch {
-          /* ignore */
-        }
+    pane.host.querySelectorAll('.vditor-wysiwyg__preview').forEach((node) => {
+      // Keep only if parent is a code-block container Vditor expects when preview on;
+      // with codeBlockPreview:false these should not exist — remove orphans
+      try {
+        node.remove();
+      } catch {
+        /* ignore */
       }
     });
-    // Inline code stays monochrome via CSS; block gets theme colors from hljs stylesheet
+    // Clean attributes we used to stamp that confuse re-render
+    pane.host.querySelectorAll('code[data-hljs-done]').forEach((c) => {
+      delete c.dataset.hljsDone;
+    });
   }
 
   function recreateVditor(pane) {
