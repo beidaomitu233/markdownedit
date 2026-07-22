@@ -1027,7 +1027,10 @@
       },
       input() {
         onVditorInput(pane);
-        requestAnimationFrame(() => fixRenderedImages(pane));
+        requestAnimationFrame(() => {
+          fixRenderedImages(pane);
+          attachCodeCopyButtons(pane);
+        });
       },
       after() {
         const root = mount;
@@ -1053,6 +1056,7 @@
         );
         // Strip any leftover preview shells (from older sessions / corrupt DOM)
         stripBrokenCodePreviews(pane);
+        attachCodeCopyButtons(pane);
         fixRenderedImages(pane);
         updateOutline();
       },
@@ -1067,17 +1071,67 @@
   function stripBrokenCodePreviews(pane) {
     if (!pane?.host) return;
     pane.host.querySelectorAll('.vditor-wysiwyg__preview').forEach((node) => {
-      // Keep only if parent is a code-block container Vditor expects when preview on;
-      // with codeBlockPreview:false these should not exist — remove orphans
       try {
         node.remove();
       } catch {
         /* ignore */
       }
     });
-    // Clean attributes we used to stamp that confuse re-render
     pane.host.querySelectorAll('code[data-hljs-done]').forEach((c) => {
       delete c.dataset.hljsDone;
+    });
+  }
+
+  /** Hover copy button on fenced code blocks */
+  function attachCodeCopyButtons(pane) {
+    if (!pane?.host) return;
+    const blocks = pane.host.querySelectorAll(
+      '.vditor-wysiwyg__block[data-type="code-block"], .vditor-wysiwyg div[data-type="code-block"]'
+    );
+    blocks.forEach((block) => {
+      if (block.querySelector(':scope > .md-code-copy')) return;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'md-code-copy';
+      btn.textContent = '复制';
+      btn.title = '复制代码';
+      btn.addEventListener('mousedown', (e) => {
+        // Keep focus/selection from hijacking the editor
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      btn.addEventListener('click', async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const codeEl = block.querySelector('pre code, code');
+        const text = (codeEl?.innerText || codeEl?.textContent || '').replace(/\n$/, '');
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(text);
+          } else {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.left = '-9999px';
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            ta.remove();
+          }
+          btn.textContent = '已复制';
+          btn.classList.add('copied');
+          setTimeout(() => {
+            btn.textContent = '复制';
+            btn.classList.remove('copied');
+          }, 1600);
+        } catch (err) {
+          btn.textContent = '失败';
+          setTimeout(() => {
+            btn.textContent = '复制';
+          }, 1600);
+        }
+      });
+      block.appendChild(btn);
     });
   }
 

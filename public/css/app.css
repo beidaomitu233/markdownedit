@@ -710,11 +710,11 @@ body:not(.is-electron) .win-controls { display: none !important; }
   overflow: visible !important;
 }
 
-/* Document canvas: ≤70% of content pane, centered */
+/* Document canvas: ≤65% of content pane, centered */
 .vditor-host .vditor-ir pre.vditor-reset,
 .vditor-host .vditor-wysiwyg pre.vditor-reset {
-  max-width: 70% !important;
-  width: 70% !important;
+  max-width: 65% !important;
+  width: 65% !important;
   margin: 0 auto !important;
   padding: 36px 8px 120px !important;
   box-sizing: border-box !important;
@@ -773,6 +773,7 @@ body:not(.is-electron) .win-controls { display: none !important; }
  */
 .vditor-host .vditor-wysiwyg__block[data-type="code-block"],
 .vditor-host .vditor-wysiwyg div[data-type="code-block"] {
+  position: relative !important;
   background: var(--bg-code) !important;
   border: 1px solid var(--border-soft) !important;
   border-radius: 8px !important;
@@ -780,6 +781,43 @@ body:not(.is-electron) .win-controls { display: none !important; }
   padding: 0 !important;
   overflow: hidden;
   box-shadow: none !important;
+}
+
+/* Custom copy control (Vditor built-in copy is tied to broken preview) */
+.md-code-copy {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 4;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-soft);
+  background: var(--bg-elevated);
+  color: var(--fg-secondary);
+  font-size: 12px;
+  line-height: 26px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease, color 0.12s, background 0.12s;
+  -webkit-app-region: no-drag;
+}
+.vditor-host .vditor-wysiwyg__block[data-type="code-block"]:hover .md-code-copy,
+.vditor-host .vditor-wysiwyg div[data-type="code-block"]:hover .md-code-copy,
+.md-code-copy:focus {
+  opacity: 1;
+  pointer-events: auto;
+}
+.md-code-copy:hover {
+  color: var(--fg);
+  border-color: var(--fg-accent);
+  background: var(--bg);
+}
+.md-code-copy.copied {
+  opacity: 1;
+  pointer-events: auto;
+  color: var(--diff-added, #00a240);
+  border-color: color-mix(in srgb, var(--diff-added, #00a240) 45%, transparent);
 }
 /* pre / code: no second/third frame or fill */
 .vditor-host .vditor-wysiwyg__block[data-type="code-block"] pre,
