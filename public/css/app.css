@@ -559,13 +559,50 @@ body:not(.is-electron) .win-controls { display: none !important; }
 }
 .pane:last-child { border-right: none; }
 
+/* Tabs: same surface as content (no foreign strip) */
 .pane-tabs {
   display: flex;
-  height: 30px;
-  background: var(--bg-sidebar);
-  border-bottom: 1px solid var(--border);
+  height: 36px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border-soft);
   overflow-x: auto;
   flex-shrink: 0;
+  padding: 0 8px;
+  gap: 2px;
+  align-items: flex-end;
+}
+
+.pane .tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12.5px;
+  color: var(--fg-muted);
+  background: transparent;
+  border: none;
+  border-radius: 8px 8px 0 0;
+  max-width: 180px;
+  white-space: nowrap;
+}
+.pane .tab.active {
+  color: var(--fg);
+  background: var(--bg);
+  font-weight: 500;
+}
+/* Light mode: elevated active tab */
+[data-theme="light"] .pane .tab.active {
+  box-shadow:
+    0 -1px 0 color-mix(in srgb, #1a1c1f 6%, transparent),
+    0 2px 10px rgba(26, 28, 31, 0.08),
+    0 1px 2px rgba(26, 28, 31, 0.04);
+  background: #ffffff;
+  color: var(--fg);
+}
+[data-theme="dark"] .pane .tab.active {
+  background: color-mix(in srgb, #ffffff 4%, var(--bg));
+  color: var(--fg);
 }
 
 .pane-resizer {
@@ -589,56 +626,175 @@ body:not(.is-electron) .win-controls { display: none !important; }
 .pane:hover .pane-toolbar { opacity: 0.7; }
 .pane-toolbar:hover { opacity: 1; }
 
+/* Editor host: scroll here so bar sticks to pane right edge */
 .vditor-host {
   flex: 1;
   min-height: 0;
   position: relative;
+  overflow: auto;
+  background: var(--bg);
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) transparent;
 }
 .vditor-host .vditor {
   border: none !important;
-  height: 100% !important;
+  height: auto !important;
+  min-height: 100% !important;
   border-radius: 0 !important;
-  background: var(--bg) !important;
+  background: transparent !important;
 }
 .vditor-host .vditor-toolbar { display: none !important; }
 .vditor-host .vditor-content {
-  background: var(--bg) !important;
+  background: transparent !important;
   border: none !important;
+  overflow: visible !important;
 }
 .vditor-host .vditor-ir,
 .vditor-host .vditor-wysiwyg,
 .vditor-host .vditor-sv {
-  background: var(--bg) !important;
+  background: transparent !important;
   color: var(--fg) !important;
+  overflow: visible !important;
 }
+
+/* Flat document canvas — not a nested card */
 .vditor-host .vditor-ir pre.vditor-reset,
 .vditor-host .vditor-wysiwyg pre.vditor-reset {
-  max-width: var(--content-max) !important;
-  margin: 0 auto !important;
-  padding: 48px 40px 120px !important;
+  max-width: none !important;
+  width: 100% !important;
+  margin: 0 !important;
+  padding: 28px 48px 120px 40px !important;
+  box-sizing: border-box !important;
   font-family: var(--font-editor) !important;
   font-size: 16px !important;
   line-height: 1.8 !important;
   color: var(--fg) !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  border: none !important;
 }
-.vditor-host .vditor-ir h1,
+
 .vditor-host .vditor-wysiwyg h1,
-.vditor-host .vditor-ir h2,
 .vditor-host .vditor-wysiwyg h2,
-.vditor-host .vditor-ir h3,
-.vditor-host .vditor-wysiwyg h3 {
+.vditor-host .vditor-wysiwyg h3,
+.vditor-host .vditor-wysiwyg h4,
+.vditor-host .vditor-wysiwyg h5,
+.vditor-host .vditor-wysiwyg h6,
+.vditor-host .vditor-ir h1,
+.vditor-host .vditor-ir h2,
+.vditor-host .vditor-ir h3 {
   color: var(--fg-heading) !important;
   font-weight: 600 !important;
   border-bottom: none !important;
 }
-.vditor-host .vditor-ir a,
-.vditor-host .vditor-wysiwyg a { color: var(--fg-link) !important; }
-.vditor-host .vditor-ir code,
-.vditor-host .vditor-wysiwyg code,
-.vditor-host .vditor-ir pre,
-.vditor-host .vditor-wysiwyg pre {
-  background: var(--bg-code) !important;
+
+.vditor-host .vditor-wysiwyg a,
+.vditor-host .vditor-ir a { color: var(--fg-link) !important; }
+
+/* Inline code */
+.vditor-host .vditor-wysiwyg code:not(.hljs),
+.vditor-host .vditor-ir code:not(.hljs) {
+  background: color-mix(in srgb, var(--fg) 8%, transparent) !important;
+  color: var(--fg) !important;
   border-radius: 4px;
+  padding: 0.12em 0.4em;
+  font-family: var(--font-mono) !important;
+  font-size: 0.9em;
+}
+
+/* Fenced code blocks — keep language highlight colors from hljs */
+.vditor-host .vditor-wysiwyg pre,
+.vditor-host .vditor-ir pre,
+.vditor-host pre.hljs,
+.vditor-host pre > code.hljs {
+  background: var(--bg-code) !important;
+  border-radius: 8px !important;
+  border: 1px solid var(--border-soft) !important;
+  padding: 14px 16px !important;
+  overflow-x: auto;
+  font-family: var(--font-mono) !important;
+  font-size: 13.5px !important;
+  line-height: 1.55 !important;
+}
+/* Do NOT force monochrome on token spans */
+.vditor-host pre code.hljs,
+.vditor-host pre code.hljs * {
+  background: transparent !important;
+}
+.vditor-host pre code.hljs {
+  padding: 0 !important;
+  border: none !important;
+  color: inherit;
+}
+
+/* Blockquote / tables / lists — standard md look */
+.vditor-host .vditor-wysiwyg blockquote,
+.vditor-host .vditor-ir blockquote {
+  border-left: 3px solid var(--fg-accent) !important;
+  margin: 1em 0 !important;
+  padding: 0.2em 0 0.2em 1em !important;
+  color: var(--fg-secondary) !important;
+  background: transparent !important;
+}
+.vditor-host .vditor-wysiwyg table td,
+.vditor-host .vditor-wysiwyg table th {
+  border-color: var(--border-soft) !important;
+}
+.vditor-host .vditor-wysiwyg hr {
+  border: none !important;
+  border-top: 1px solid var(--border-soft) !important;
+  background: none !important;
+  height: 0 !important;
+}
+
+/* Hide WYSIWYG source hints / preview chrome Vditor injects */
+.vditor-host .vditor-panel,
+.vditor-host .vditor-hint {
+  background: var(--bg-elevated) !important;
+  border-color: var(--border-soft) !important;
+  color: var(--fg) !important;
+}
+/* Prevent "click shows raw md" feel: hide preview dual panels in sv if used */
+.vditor-host .vditor-preview { background: var(--bg) !important; }
+
+/* Theme scrollbars — thin, right edge of editor pane */
+.vditor-host::-webkit-scrollbar,
+.tree-scroll::-webkit-scrollbar,
+.outline-list::-webkit-scrollbar,
+.search-results::-webkit-scrollbar,
+.browse-list::-webkit-scrollbar,
+.pane-tabs::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+.vditor-host::-webkit-scrollbar-track,
+.tree-scroll::-webkit-scrollbar-track,
+.outline-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+.vditor-host::-webkit-scrollbar-thumb,
+.tree-scroll::-webkit-scrollbar-thumb,
+.outline-list::-webkit-scrollbar-thumb,
+.search-results::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.vditor-host::-webkit-scrollbar-thumb:hover,
+.tree-scroll::-webkit-scrollbar-thumb:hover,
+.outline-list::-webkit-scrollbar-thumb:hover {
+  background: var(--scroll-thumb-hover);
+  background-clip: padding-box;
+  border: 2px solid transparent;
+}
+
+/* Suppress inner white scrollbars from Vditor internals */
+.vditor-host .vditor-content::-webkit-scrollbar,
+.vditor-host .vditor-wysiwyg::-webkit-scrollbar,
+.vditor-host .vditor-reset::-webkit-scrollbar {
+  width: 0 !important;
+  height: 0 !important;
 }
 
 .pane-empty {
@@ -871,19 +1027,3 @@ body:not(.is-electron) .win-controls { display: none !important; }
   background: var(--border);
 }
 
-.tree-scroll::-webkit-scrollbar,
-.outline-list::-webkit-scrollbar,
-.search-results::-webkit-scrollbar,
-.browse-list::-webkit-scrollbar {
-  width: 8px;
-}
-.tree-scroll::-webkit-scrollbar-thumb,
-.outline-list::-webkit-scrollbar-thumb,
-.search-results::-webkit-scrollbar-thumb {
-  background: var(--scroll-thumb);
-  border-radius: 4px;
-}
-.tree-scroll::-webkit-scrollbar-thumb:hover,
-.outline-list::-webkit-scrollbar-thumb:hover {
-  background: var(--scroll-thumb-hover);
-}

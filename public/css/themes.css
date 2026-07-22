@@ -36,8 +36,8 @@
   --skill: #924ff7;
 
   --selection: rgba(51, 156, 255, 0.18);
-  --scroll-thumb: rgba(26, 28, 31, 0.14);
-  --scroll-thumb-hover: rgba(26, 28, 31, 0.24);
+  --scroll-thumb: rgba(26, 28, 31, 0.22);
+  --scroll-thumb-hover: rgba(26, 28, 31, 0.38);
 
   --shadow: 0 8px 28px rgba(26, 28, 31, 0.08);
   --font-ui: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
@@ -86,8 +86,8 @@
   --skill: #a371f7;
 
   --selection: rgba(121, 184, 255, 0.22);
-  --scroll-thumb: rgba(255, 255, 255, 0.1);
-  --scroll-thumb-hover: rgba(255, 255, 255, 0.18);
+  --scroll-thumb: rgba(255, 255, 255, 0.16);
+  --scroll-thumb-hover: rgba(255, 255, 255, 0.28);
 
   --shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
   --panel-radius: 16px;
