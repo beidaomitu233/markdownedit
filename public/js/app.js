@@ -8,16 +8,15 @@
     workspaceName: null,
     tree: [],
     expanded: new Set(),
-    // Shared document buffers: path -> { path, name, content, savedContent, mtime }
     docs: new Map(),
-    // Editor groups (1–3)
     panes: [],
     activePaneId: null,
     editorMode: localStorage.getItem('md-mode') || 'ir', // ir | wysiwyg | sv
     theme: localStorage.getItem('md-theme') || 'dark',
+    // Default: show left panel (files + outline). Hide with Ctrl+B while writing.
     sidebarCollapsed: localStorage.getItem('md-sidebar') === '1',
-    outlineOpen: localStorage.getItem('md-outline') !== '0',
-    sidePanel: 'explorer', // explorer | search
+    filesBlockOpen: localStorage.getItem('md-files-block') !== '0',
+    outlineBlockOpen: localStorage.getItem('md-outline-block') !== '0',
     suppressFs: false,
     contextTarget: null,
     ws: null,
@@ -38,9 +37,11 @@
     workspaceLabel: $('#workspace-label'),
     welcome: $('#welcome'),
     panes: $('#panes'),
+    tabs: $('#tabs'),
     sidebar: $('#sidebar'),
-    outlineRail: $('#outline-rail'),
     outlineList: $('#outline-list'),
+    blockFiles: $('#block-files'),
+    blockOutline: $('#block-outline'),
     folderModal: $('#folder-modal'),
     folderPathInput: $('#folder-path-input'),
     driveList: $('#drive-list'),
@@ -55,19 +56,19 @@
     btnNewFolder: $('#btn-new-folder'),
     btnRefresh: $('#btn-refresh'),
     windowTitle: $('#window-title'),
+    dirtyDot: $('#dirty-dot'),
+    statusBar: $('#status-bar'),
     statusPath: $('#status-path'),
     statusDirty: $('#status-dirty'),
     statusWords: $('#status-words'),
     statusMode: $('#status-mode'),
     statusPanes: $('#status-panes'),
+    searchOverlay: $('#search-overlay'),
     searchInput: $('#search-input'),
     searchCase: $('#search-case'),
     searchMeta: $('#search-meta'),
     searchResults: $('#search-results'),
-    panelExplorer: $('#panel-explorer'),
-    panelSearch: $('#panel-search'),
-    dropdownFile: $('#dropdown-file'),
-    dropdownView: $('#dropdown-view'),
+    topChrome: $('#top-chrome'),
   };
 
   // ───────── Utils ─────────
@@ -142,14 +143,12 @@
   function setEditorMode(mode) {
     state.editorMode = mode;
     localStorage.setItem('md-mode', mode);
-    $$('.mode-btn').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
-    el.statusMode.textContent = mode.toUpperCase();
+    if (el.statusMode) el.statusMode.textContent = mode.toUpperCase();
     for (const pane of state.panes) {
       if (pane.vditor) {
         try {
           pane.vditor.setCurrentMode(mode);
         } catch {
-          /* recreate if needed */
           recreateVditor(pane);
         }
       }
@@ -291,7 +290,8 @@
     const icon = document.createElement('span');
     const isMd = node.ext === '.md' || node.ext === '.markdown' || node.ext === '.mdx';
     icon.className = `tree-icon ${node.type === 'dir' ? 'folder' : isMd ? 'md' : 'file'}`;
-    icon.textContent = node.type === 'dir' ? '📁' : isMd ? 'M' : '📄';
+    // Quiet icons — no emoji noise
+    icon.textContent = node.type === 'dir' ? '' : isMd ? '·' : '';
     row.appendChild(icon);
 
     const name = document.createElement('span');
@@ -339,8 +339,19 @@
     const hasTabs = state.panes.some((p) => p.tabs.length);
     el.welcome.hidden = hasTabs;
     el.panes.hidden = !hasTabs;
-    if (hasTabs) el.outlineRail.hidden = !state.outlineOpen;
-    else el.outlineRail.hidden = true;
+  }
+
+  function applySideBlocks() {
+    if (el.blockFiles) {
+      el.blockFiles.classList.toggle('collapsed-body', !state.filesBlockOpen);
+      const chev = el.blockFiles.querySelector('.chev');
+      if (chev) chev.textContent = state.filesBlockOpen ? '▾' : '▸';
+    }
+    if (el.blockOutline) {
+      el.blockOutline.classList.toggle('collapsed-body', !state.outlineBlockOpen);
+      const chev = el.blockOutline.querySelector('.chev');
+      if (chev) chev.textContent = state.outlineBlockOpen ? '▾' : '▸';
+    }
   }
 
   function createPane() {
@@ -478,7 +489,7 @@
         showPaneEmpty(pane);
       }
     });
-    el.statusPanes.textContent = `${state.panes.length} 栏`;
+    if (el.statusPanes) el.statusPanes.textContent = `${state.panes.length} 栏`;
   }
 
   function setupPaneResizer(resizer, rightIndex) {
@@ -711,7 +722,7 @@
       icon: 'material',
       lang: 'zh_CN',
       cache: { enable: false },
-      toolbarConfig: { pin: true },
+      toolbarConfig: { hide: true, pin: false },
       outline: { enable: false },
       counter: { enable: false },
       tab: '  ',
@@ -729,34 +740,8 @@
         },
         actions: [],
       },
-      toolbar: [
-        'headings',
-        'bold',
-        'italic',
-        'strike',
-        '|',
-        'line',
-        'quote',
-        'list',
-        'ordered-list',
-        'check',
-        '|',
-        'code',
-        'inline-code',
-        'insert-before',
-        'insert-after',
-        '|',
-        'link',
-        'upload',
-        'table',
-        '|',
-        'undo',
-        'redo',
-        '|',
-        'fullscreen',
-        'outline',
-        'export',
-      ],
+      // Typora essence: no permanent toolbar — markdown shortcuts only
+      toolbar: [],
       upload: {
         accept: 'image/*',
         multiple: false,
@@ -886,13 +871,14 @@
     }
   }
 
-  // ───────── Outline ─────────
+  // ───────── Outline (left panel) ─────────
   function updateOutline() {
+    if (!el.outlineList) return;
     const pane = getActivePane();
     const doc = getActiveDoc();
     el.outlineList.innerHTML = '';
     if (!doc) {
-      el.outlineList.innerHTML = '<div class="outline-empty">打开文档后显示大纲</div>';
+      el.outlineList.innerHTML = '<div class="outline-empty">—</div>';
       return;
     }
     let md = doc.content;
@@ -908,10 +894,10 @@
     for (let i = 0; i < lines.length; i++) {
       const m = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(lines[i]);
       if (!m) continue;
-      items.push({ level: m[1].length, text: m[2].replace(/[*_`]/g, ''), line: i + 1 });
+      items.push({ level: m[1].length, text: m[2].replace(/[*_`[~\]].*$/g, '').trim(), line: i + 1 });
     }
     if (!items.length) {
-      el.outlineList.innerHTML = '<div class="outline-empty">暂无标题</div>';
+      el.outlineList.innerHTML = '<div class="outline-empty">—</div>';
       return;
     }
     for (const item of items) {
@@ -939,8 +925,7 @@
         return;
       }
     }
-    // fallback: search in IR spans
-    const nodes = root.querySelectorAll('[data-type="heading-marker"], .vditor-ir__node');
+    const nodes = root.querySelectorAll('.vditor-ir__node, [data-type]');
     for (const n of nodes) {
       if ((n.textContent || '').includes(text)) {
         n.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -949,26 +934,32 @@
     }
   }
 
-  function toggleOutline() {
-    state.outlineOpen = !state.outlineOpen;
-    localStorage.setItem('md-outline', state.outlineOpen ? '1' : '0');
-    const hasTabs = state.panes.some((p) => p.tabs.length);
-    el.outlineRail.hidden = !(state.outlineOpen && hasTabs);
-    if (state.outlineOpen) updateOutline();
+  function toggleOutlineBlock() {
+    state.outlineBlockOpen = !state.outlineBlockOpen;
+    localStorage.setItem('md-outline-block', state.outlineBlockOpen ? '1' : '0');
+    applySideBlocks();
   }
 
-  // ───────── Global search ─────────
+  function toggleFilesBlock() {
+    state.filesBlockOpen = !state.filesBlockOpen;
+    localStorage.setItem('md-files-block', state.filesBlockOpen ? '1' : '0');
+    applySideBlocks();
+  }
+
+  // ───────── Global search (overlay) ─────────
+  function openSearchOverlay() {
+    if (!el.searchOverlay) return;
+    el.searchOverlay.hidden = false;
+    el.searchInput?.focus();
+    el.searchInput?.select();
+  }
+
+  function closeSearchOverlay() {
+    if (el.searchOverlay) el.searchOverlay.hidden = true;
+  }
+
   function setSidePanel(name) {
-    state.sidePanel = name;
-    el.panelExplorer.hidden = name !== 'explorer';
-    el.panelSearch.hidden = name !== 'search';
-    $$('.activity-btn').forEach((b) => b.classList.toggle('active', b.dataset.panel === name));
-    if (state.sidebarCollapsed) {
-      state.sidebarCollapsed = false;
-      el.sidebar.classList.remove('collapsed');
-      localStorage.setItem('md-sidebar', '0');
-    }
-    if (name === 'search') el.searchInput.focus();
+    if (name === 'search') openSearchOverlay();
   }
 
   async function runSearch() {
@@ -1020,7 +1011,10 @@
         const marked = preview.replace(re, (m) => `<mark>${m}</mark>`);
         row.innerHTML = `<span class="ln">${hit.line}</span>${marked}`;
         row.title = hit.preview;
-        row.addEventListener('click', () => openFile(path));
+        row.addEventListener('click', () => {
+          closeSearchOverlay();
+          openFile(path);
+        });
         el.searchResults.appendChild(row);
       }
     }
@@ -1292,32 +1286,41 @@
   // ───────── Status / UI chrome ─────────
   function updateStatus() {
     const doc = getActiveDoc();
-    el.statusPanes.textContent = `${state.panes.length} 栏`;
-    el.statusMode.textContent = state.editorMode.toUpperCase();
+    if (el.statusPanes) el.statusPanes.textContent = `${state.panes.length}`;
+    if (el.statusMode) el.statusMode.textContent = state.editorMode.toUpperCase();
     if (!doc) {
-      el.statusPath.textContent = state.workspace || '—';
+      el.statusPath.textContent = state.workspace || '';
       el.statusDirty.textContent = '';
-      el.statusWords.textContent = '0 字';
-      el.windowTitle.textContent = 'Markdown 本地编辑器';
-      el.btnSave.disabled = true;
+      el.statusWords.textContent = '';
+      if (el.windowTitle) el.windowTitle.textContent = '';
+      if (el.dirtyDot) el.dirtyDot.hidden = true;
+      el.statusBar?.classList.remove('has-dirty');
+      if (el.btnSave) el.btnSave.disabled = true;
+      document.title = 'Markdown';
       return;
     }
     el.statusPath.textContent = doc.path;
-    el.statusDirty.textContent = isDirty(doc) ? '未保存' : '已保存';
+    const dirty = isDirty(doc);
+    el.statusDirty.textContent = dirty ? '未保存' : '';
     const text = doc.content || '';
     el.statusWords.textContent = `${text.replace(/\s+/g, '').length} 字`;
-    el.windowTitle.textContent = `${isDirty(doc) ? '● ' : ''}${doc.name} — ${state.workspaceName || ''}`;
-    el.btnSave.disabled = !isDirty(doc);
+    if (el.windowTitle) el.windowTitle.textContent = doc.name;
+    if (el.dirtyDot) el.dirtyDot.hidden = !dirty;
+    el.statusBar?.classList.toggle('has-dirty', dirty);
+    if (el.btnSave) el.btnSave.disabled = !dirty;
+    document.title = `${dirty ? '• ' : ''}${doc.name}`;
   }
 
   function toggleSidebar() {
     state.sidebarCollapsed = !state.sidebarCollapsed;
     el.sidebar.classList.toggle('collapsed', state.sidebarCollapsed);
+    document.body.classList.toggle('focus-write', state.sidebarCollapsed);
     localStorage.setItem('md-sidebar', state.sidebarCollapsed ? '1' : '0');
   }
 
   function setupSidebarResizer() {
     const resizer = $('#sidebar-resizer');
+    if (!resizer) return;
     let dragging = false;
     resizer.addEventListener('mousedown', (e) => {
       dragging = true;
@@ -1325,9 +1328,9 @@
       e.preventDefault();
     });
     window.addEventListener('mousemove', (e) => {
-      if (!dragging) return;
+      if (!dragging || !el.sidebar) return;
       const left = el.sidebar.getBoundingClientRect().left;
-      const w = Math.min(460, Math.max(180, e.clientX - left));
+      const w = Math.min(420, Math.max(180, e.clientX - left));
       document.documentElement.style.setProperty('--sidebar-width', w + 'px');
       localStorage.setItem('md-sidebar-w', String(w));
     });
@@ -1339,23 +1342,7 @@
     if (saved) document.documentElement.style.setProperty('--sidebar-width', saved + 'px');
   }
 
-  function hideDropdowns() {
-    el.dropdownFile.hidden = true;
-    el.dropdownView.hidden = true;
-    $('#menu-file')?.classList.remove('open');
-    $('#menu-view')?.classList.remove('open');
-  }
-
-  function placeDropdown(btn, menu) {
-    const r = btn.getBoundingClientRect();
-    menu.style.left = r.left + 'px';
-    menu.style.top = r.bottom + 4 + 'px';
-    menu.hidden = false;
-    btn.classList.add('open');
-  }
-
   function runCommand(cmd) {
-    hideDropdowns();
     switch (cmd) {
       case 'open-folder':
         openFolderModal();
@@ -1373,10 +1360,10 @@
         toggleSidebar();
         break;
       case 'toggle-outline':
-        toggleOutline();
+        toggleOutlineBlock();
         break;
       case 'toggle-search':
-        setSidePanel(state.sidePanel === 'search' ? 'explorer' : 'search');
+        openSearchOverlay();
         break;
       case 'toggle-theme':
         applyTheme(state.theme === 'dark' ? 'light' : 'dark');
@@ -1397,29 +1384,30 @@
 
   // ───────── Events ─────────
   function bindEvents() {
-    $('#btn-theme').addEventListener('click', () =>
+    $('#btn-theme')?.addEventListener('click', () =>
       applyTheme(state.theme === 'dark' ? 'light' : 'dark')
     );
-    $('#btn-save').addEventListener('click', () => saveActive());
-    $('#btn-open-folder').addEventListener('click', openFolderModal);
-    $('#btn-welcome-open').addEventListener('click', openFolderModal);
-    $('#btn-refresh').addEventListener('click', () => refreshTree().catch(alert));
-    $('#btn-new-file').addEventListener('click', () => createFile(''));
-    $('#btn-new-folder').addEventListener('click', () => createFolder(''));
-    $('#btn-split').addEventListener('click', splitRight);
-    $('#btn-outline').addEventListener('click', toggleOutline);
-    $('#modal-close').addEventListener('click', closeFolderModal);
-    $('#btn-open-path').addEventListener('click', async () => {
+    $('#btn-toggle-sidebar')?.addEventListener('click', toggleSidebar);
+    $('#btn-save')?.addEventListener('click', () => saveActive());
+    $('#btn-open-folder')?.addEventListener('click', openFolderModal);
+    $('#btn-welcome-open')?.addEventListener('click', openFolderModal);
+    $('#btn-refresh')?.addEventListener('click', () => refreshTree().catch(alert));
+    $('#btn-new-file')?.addEventListener('click', () => createFile(''));
+    $('#btn-new-folder')?.addEventListener('click', () => createFolder(''));
+    $('#toggle-files')?.addEventListener('click', toggleFilesBlock);
+    $('#toggle-outline-block')?.addEventListener('click', toggleOutlineBlock);
+    $('#modal-close')?.addEventListener('click', closeFolderModal);
+    $('#btn-open-path')?.addEventListener('click', async () => {
       const p = el.folderPathInput.value.trim();
       if (p) await confirmOpenFolder(p);
     });
-    el.folderPathInput.addEventListener('keydown', async (e) => {
+    el.folderPathInput?.addEventListener('keydown', async (e) => {
       if (e.key === 'Enter') {
         const p = el.folderPathInput.value.trim();
         if (p) await confirmOpenFolder(p);
       }
     });
-    $('#btn-browse-up').addEventListener('click', async () => {
+    $('#btn-browse-up')?.addEventListener('click', async () => {
       if (!browsePath) return;
       const up = browsePath.replace(/[\\/]+$/, '');
       const idx = Math.max(up.lastIndexOf('\\'), up.lastIndexOf('/'));
@@ -1431,46 +1419,20 @@
       if (/^[a-zA-Z]:$/.test(parentPath)) parentPath += '\\';
       await loadBrowse(parentPath);
     });
-    el.folderModal.addEventListener('click', (e) => {
+    el.folderModal?.addEventListener('click', (e) => {
       if (e.target === el.folderModal) closeFolderModal();
     });
-
-    $$('.mode-btn').forEach((btn) => {
-      btn.addEventListener('click', () => setEditorMode(btn.dataset.mode));
+    el.searchOverlay?.addEventListener('click', (e) => {
+      if (e.target === el.searchOverlay) closeSearchOverlay();
     });
 
-    $$('.activity-btn').forEach((btn) => {
-      btn.addEventListener('click', () => setSidePanel(btn.dataset.panel));
-    });
-
-    el.searchInput.addEventListener('input', () => {
+    el.searchInput?.addEventListener('input', () => {
       clearTimeout(state.searchTimer);
       state.searchTimer = setTimeout(runSearch, 280);
     });
-    el.searchCase.addEventListener('change', runSearch);
+    el.searchCase?.addEventListener('change', runSearch);
 
-    $('#menu-file').addEventListener('click', (e) => {
-      e.stopPropagation();
-      const open = !el.dropdownFile.hidden;
-      hideDropdowns();
-      if (!open) placeDropdown($('#menu-file'), el.dropdownFile);
-    });
-    $('#menu-view').addEventListener('click', (e) => {
-      e.stopPropagation();
-      const open = !el.dropdownView.hidden;
-      hideDropdowns();
-      if (!open) placeDropdown($('#menu-view'), el.dropdownView);
-    });
-    el.dropdownFile.addEventListener('click', (e) => {
-      const b = e.target.closest('button[data-cmd]');
-      if (b) runCommand(b.dataset.cmd);
-    });
-    el.dropdownView.addEventListener('click', (e) => {
-      const b = e.target.closest('button[data-cmd]');
-      if (b) runCommand(b.dataset.cmd);
-    });
-
-    el.contextMenu.addEventListener('click', async (e) => {
+    el.contextMenu?.addEventListener('click', async (e) => {
       const btn = e.target.closest('button[data-action]');
       if (!btn) return;
       const action = btn.dataset.action;
@@ -1487,24 +1449,12 @@
     });
 
     document.addEventListener('click', (e) => {
-      if (!el.contextMenu.hidden && !el.contextMenu.contains(e.target)) hideContextMenu();
-      if (
-        !el.dropdownFile.hidden &&
-        !el.dropdownFile.contains(e.target) &&
-        e.target.id !== 'menu-file'
-      ) {
-        hideDropdowns();
-      }
-      if (
-        !el.dropdownView.hidden &&
-        !el.dropdownView.contains(e.target) &&
-        e.target.id !== 'menu-view'
-      ) {
-        hideDropdowns();
+      if (el.contextMenu && !el.contextMenu.hidden && !el.contextMenu.contains(e.target)) {
+        hideContextMenu();
       }
     });
 
-    $('#tree-scroll').addEventListener('contextmenu', (e) => {
+    $('#tree-scroll')?.addEventListener('contextmenu', (e) => {
       if (e.target.closest('.tree-item')) return;
       if (!state.workspace) return;
       e.preventDefault();
@@ -1539,16 +1489,18 @@
       }
       if (mod && e.shiftKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
-        setSidePanel('search');
+        openSearchOverlay();
       }
-      if (mod && e.key.toLowerCase() === '\\') {
-        /* handled above */
+      // Ctrl+Shift+\ → split right (no permanent button)
+      if (mod && e.shiftKey && (e.key === '|' || e.code === 'Backslash')) {
+        e.preventDefault();
+        splitRight();
       }
       if (e.key === 'Escape') {
         hideContextMenu();
-        hideDropdowns();
-        if (!el.folderModal.hidden) closeFolderModal();
-        if (!el.promptModal.hidden) el.promptModal.hidden = true;
+        closeSearchOverlay();
+        if (el.folderModal && !el.folderModal.hidden) closeFolderModal();
+        if (el.promptModal && !el.promptModal.hidden) el.promptModal.hidden = true;
       }
     });
 
@@ -1567,28 +1519,32 @@
   // ───────── Init ─────────
   async function init() {
     applyTheme(state.theme);
-    if (state.sidebarCollapsed) el.sidebar.classList.add('collapsed');
-    el.outlineRail.hidden = true;
-    $$('.mode-btn').forEach((b) =>
-      b.classList.toggle('active', b.dataset.mode === state.editorMode)
-    );
-    el.statusMode.textContent = state.editorMode.toUpperCase();
+    if (state.sidebarCollapsed) {
+      el.sidebar.classList.add('collapsed');
+      document.body.classList.add('focus-write');
+    }
+    applySideBlocks();
+    if (el.statusMode) el.statusMode.textContent = state.editorMode.toUpperCase();
 
     setupSidebarResizer();
     bindEvents();
     connectWs();
 
-    // Electron menu: 文件 → 打开文件夹
-    if (isDesktopApp() && typeof window.desktop.onOpenFolder === 'function') {
-      window.desktop.onOpenFolder((folder) => {
-        if (folder) confirmOpenFolder(folder).catch((e) => alert(e.message));
-      });
+    if (isDesktopApp()) {
+      if (typeof window.desktop.onOpenFolder === 'function') {
+        window.desktop.onOpenFolder((folder) => {
+          if (folder) confirmOpenFolder(folder).catch((e) => alert(e.message));
+        });
+      }
+      if (typeof window.desktop.onCommand === 'function') {
+        window.desktop.onCommand((cmd) => runCommand(cmd));
+      }
     }
 
-    // one empty pane structure ready
     createPane();
     el.welcome.hidden = false;
     el.panes.hidden = true;
+    updateOutline();
 
     const last = localStorage.getItem('md-last-workspace');
     if (last) {
