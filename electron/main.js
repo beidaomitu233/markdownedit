@@ -27,11 +27,15 @@ function createMenu() {
             }
           },
         },
+        {
+          label: '保存',
+          accelerator: 'CmdOrCtrl+S',
+          click: () => mainWindow?.webContents.send('desktop:command', 'save'),
+        },
         { type: 'separator' },
         {
           label: '退出',
-          accelerator: process.platform === 'darwin' ? 'Cmd+Q' : 'Alt+F4',
-          click: () => app.quit(),
+          role: 'quit',
         },
       ],
     },
@@ -50,35 +54,60 @@ function createMenu() {
     {
       label: '视图',
       submenu: [
-        { role: 'reload', label: '重新加载' },
-        { role: 'toggleDevTools', label: '开发者工具', visible: isDev },
+        {
+          label: '侧边栏（文件 / 大纲）',
+          accelerator: 'CmdOrCtrl+B',
+          click: () => mainWindow?.webContents.send('desktop:command', 'toggle-sidebar'),
+        },
+        {
+          label: '大纲',
+          click: () => mainWindow?.webContents.send('desktop:command', 'toggle-outline'),
+        },
+        {
+          label: '搜索…',
+          accelerator: 'CmdOrCtrl+Shift+F',
+          click: () => mainWindow?.webContents.send('desktop:command', 'toggle-search'),
+        },
         { type: 'separator' },
-        { role: 'resetZoom', label: '重置缩放' },
-        { role: 'zoomIn', label: '放大' },
-        { role: 'zoomOut', label: '缩小' },
+        {
+          label: '写作模式 (IR)',
+          click: () => mainWindow?.webContents.send('desktop:command', 'mode-ir'),
+        },
+        {
+          label: '所见即所得',
+          click: () => mainWindow?.webContents.send('desktop:command', 'mode-wysiwyg'),
+        },
+        {
+          label: '源码分屏',
+          click: () => mainWindow?.webContents.send('desktop:command', 'mode-sv'),
+        },
+        { type: 'separator' },
+        {
+          label: '向右分栏',
+          accelerator: 'CmdOrCtrl+Shift+\\',
+          click: () => mainWindow?.webContents.send('desktop:command', 'split'),
+        },
+        {
+          label: '切换主题',
+          accelerator: 'CmdOrCtrl+\\',
+          click: () => mainWindow?.webContents.send('desktop:command', 'toggle-theme'),
+        },
         { type: 'separator' },
         { role: 'togglefullscreen', label: '全屏' },
+        { role: 'toggleDevTools', label: '开发者工具', visible: isDev },
       ],
     },
     {
       label: '帮助',
       submenu: [
         {
-          label: '在浏览器中打开',
-          click: () => {
-            if (serverInfo) shell.openExternal(serverInfo.url);
-          },
-        },
-        {
           label: '关于',
           click: () => {
             dialog.showMessageBox(mainWindow || undefined, {
               type: 'info',
               title: '关于',
-              message: 'Markdown 本地编辑器',
-              detail:
-                'Typora 风格所见即所得 · VS Code 资源管理器 · 多栏分屏\n' +
-                `版本 ${app.getVersion()}`,
+              message: 'Markdown',
+              detail: `极简本地编辑器 · v${app.getVersion()}`,
             });
           },
         },
@@ -109,7 +138,7 @@ async function createWindow() {
     show: false,
     backgroundColor: '#363b40',
     title: 'Markdown 本地编辑器',
-    autoHideMenuBar: false,
+    autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,

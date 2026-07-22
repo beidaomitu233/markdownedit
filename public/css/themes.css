@@ -1,115 +1,73 @@
-/* Typora-inspired color system */
+/* Typora-inspired minimal palette
+   Dark ≈ Typora Night; Light ≈ Typora GitHub/Newsprint calm whites */
 
 :root,
 [data-theme="light"] {
   --bg: #ffffff;
+  --bg-sidebar: #f8f8f8;
+  --bg-hover: #eeeeee;
+  --bg-active: #e6f0fa;
   --bg-elevated: #ffffff;
-  --bg-secondary: #fafafa;
-  --bg-tertiary: #f3f3f3;
-  --bg-hover: #ececec;
-  --bg-active: #e6e6e6;
-  --bg-sidebar: #f5f5f5;
-  --bg-activity: #ebebeb;
-  --bg-titlebar: #f7f7f7;
   --bg-input: #ffffff;
-  --bg-modal: #ffffff;
-  --bg-tree-active: #d6ebff;
-  --bg-tree-hover: #e8e8e8;
-  --bg-tab: #ececec;
-  --bg-tab-active: #ffffff;
-  --bg-status: #f0f0f0;
-  --bg-pane-active: rgba(42, 122, 226, 0.06);
-  --bg-code: #f6f8fa;
+  --bg-code: #f5f5f5;
+  --bg-overlay: rgba(255, 255, 255, 0.92);
 
   --fg: #333333;
-  --fg-secondary: #595959;
-  --fg-muted: #8c8c8c;
-  --fg-inverse: #ffffff;
+  --fg-secondary: #6a6a6a;
+  --fg-muted: #9a9a9a;
+  --fg-heading: #1a1a1a;
   --fg-link: #4183c4;
-  --fg-accent: #2a7ae2;
-  --fg-on-accent: #ffffff;
+  --fg-accent: #4183c4;
 
-  --border: #e6e6e6;
-  --border-strong: #d0d0d0;
-  --border-focus: #2a7ae2;
-  --border-pane: #2a7ae2;
+  --border: #e8e8e8;
+  --border-soft: #f0f0f0;
+  --border-focus: #4183c4;
 
-  --danger: #e74c3c;
-  --dirty: #e67e22;
+  --danger: #c0392b;
+  --dirty: #c4a000;
 
-  --shadow: 0 12px 40px rgba(0, 0, 0, 0.12);
-  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.06);
-  --shadow-menu: 0 6px 24px rgba(0, 0, 0, 0.12);
+  --selection: rgba(65, 131, 196, 0.18);
+  --scroll-thumb: rgba(0, 0, 0, 0.12);
+  --scroll-thumb-hover: rgba(0, 0, 0, 0.22);
 
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.08);
   --font-ui: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
-  --font-editor: "Segoe UI", "Helvetica Neue", "Microsoft YaHei", "PingFang SC", serif;
-  --font-mono: "Cascadia Code", "Fira Code", "JetBrains Mono", Consolas, monospace;
+  --font-editor: "Segoe UI", "Helvetica Neue", "Microsoft YaHei", "PingFang SC", Georgia, serif;
+  --font-mono: "Cascadia Code", "Fira Code", Consolas, monospace;
 
-  --sidebar-width: 268px;
-  --activity-width: 48px;
-  --outline-width: 220px;
-  --titlebar-height: 42px;
-  --statusbar-height: 24px;
-  --radius: 6px;
-
-  --selection: rgba(42, 122, 226, 0.2);
-  --scroll-thumb: rgba(0, 0, 0, 0.16);
-  --scroll-thumb-hover: rgba(0, 0, 0, 0.28);
-
-  /* Vditor theme mapping */
-  --vditor-theme: classic;
-  --content-max: 860px;
+  --sidebar-width: 240px;
+  --content-max: 800px;
+  --radius: 4px;
 }
 
+/* Typora Night — soft charcoal, not blue-grey mud */
 [data-theme="dark"] {
-  /* Closer to Typora Night */
   --bg: #363b40;
-  --bg-elevated: #3b4045;
-  --bg-secondary: #2f3439;
-  --bg-tertiary: #2b3035;
-  --bg-hover: #43494f;
-  --bg-active: #4a5158;
-  --bg-sidebar: #2b2f33;
-  --bg-activity: #25292d;
-  --bg-titlebar: #2f3439;
-  --bg-input: #3c4248;
-  --bg-modal: #32373c;
-  --bg-tree-active: #3d5a80;
-  --bg-tree-hover: #3a4046;
-  --bg-tab: #2f3439;
-  --bg-tab-active: #363b40;
-  --bg-status: #1e6fba;
-  --bg-pane-active: rgba(90, 160, 230, 0.08);
+  --bg-sidebar: #2e3338;
+  --bg-hover: #40464d;
+  --bg-active: #3d4f5f;
+  --bg-elevated: #3a4046;
+  --bg-input: #2e3338;
   --bg-code: #2b3035;
+  --bg-overlay: rgba(46, 51, 56, 0.96);
 
   --fg: #c7c7c7;
-  --fg-secondary: #a8a8a8;
+  --fg-secondary: #a0a0a0;
   --fg-muted: #7a7a7a;
-  --fg-inverse: #ffffff;
-  --fg-link: #6cb6ff;
-  --fg-accent: #5aa0e6;
-  --fg-on-accent: #ffffff;
+  --fg-heading: #dedede;
+  --fg-link: #6cb2eb;
+  --fg-accent: #6cb2eb;
 
   --border: #1f2326;
-  --border-strong: #555b61;
-  --border-focus: #5aa0e6;
-  --border-pane: #5aa0e6;
+  --border-soft: #2a2f34;
+  --border-focus: #6cb2eb;
 
-  --danger: #f48771;
-  --dirty: #e2c08d;
+  --danger: #e06c75;
+  --dirty: #d4b35a;
 
-  --shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
-  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.3);
-  --shadow-menu: 0 8px 28px rgba(0, 0, 0, 0.45);
+  --selection: rgba(108, 178, 235, 0.22);
+  --scroll-thumb: rgba(255, 255, 255, 0.1);
+  --scroll-thumb-hover: rgba(255, 255, 255, 0.18);
 
-  --selection: rgba(90, 160, 230, 0.28);
-  --scroll-thumb: rgba(255, 255, 255, 0.14);
-  --scroll-thumb-hover: rgba(255, 255, 255, 0.26);
-
-  --vditor-theme: dark;
+  --shadow: 0 12px 36px rgba(0, 0, 0, 0.4);
 }
-
-[data-theme="light"] .icon-sun { display: none; }
-[data-theme="light"] .icon-moon { display: block; }
-[data-theme="dark"] .icon-sun { display: block; }
-[data-theme="dark"] .icon-moon { display: none; }
