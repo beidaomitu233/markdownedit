@@ -52,10 +52,13 @@
   --panel-radius: 16px;
 }
 
-/* Codex dark: content #181818 · sidebar #1a212c · curved join */
+/* Codex dark: content #181818 · sidebar gradient #241f1c → #1a212c */
 [data-theme="dark"] {
   --bg: #181818;
   --bg-sidebar: #1a212c;
+  --bg-sidebar-from: #241f1c;
+  --bg-sidebar-to: #1a212c;
+  --bg-sidebar-gradient: linear-gradient(165deg, #241f1c 0%, #1a212c 72%);
   --bg-hover: #2d2d2d;
   --bg-active: #243040;
   --bg-elevated: #1f1f1f;
