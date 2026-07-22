@@ -1,18 +1,81 @@
 {
   "name": "markdowedit",
-  "version": "1.0.0",
-  "description": "Local Markdown editor with VS Code-style explorer and Typora-like UI",
-  "main": "server/index.js",
+  "version": "1.1.0",
+  "description": "Typora-style local Markdown desktop editor with VS Code explorer",
+  "main": "electron/main.js",
+  "author": "AIBuilder",
+  "license": "MIT",
   "scripts": {
     "start": "node server/index.js",
-    "dev": "node server/index.js"
+    "dev": "node server/index.js",
+    "electron": "electron .",
+    "electron:dev": "electron .",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder --win",
+    "dist:portable": "electron-builder --win portable"
   },
-  "keywords": ["markdown", "editor", "typora", "local"],
-  "license": "MIT",
+  "keywords": [
+    "markdown",
+    "editor",
+    "typora",
+    "electron",
+    "local"
+  ],
   "dependencies": {
     "chokidar": "^4.0.3",
     "cors": "^2.8.5",
     "express": "^4.21.2",
     "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "electron": "^34.5.8",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.aibuilder.markdowedit",
+    "productName": "Markdown本地编辑器",
+    "copyright": "Copyright © AIBuilder",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**/*",
+      "server/**/*",
+      "public/**/*",
+      "package.json",
+      "!**/*.map",
+      "!samples/**/*"
+    ],
+    "extraMetadata": {
+      "main": "electron/main.js"
+    },
+    "asar": true,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "artifactName": "${productName}-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Markdown本地编辑器",
+      "uninstallDisplayName": "Markdown本地编辑器",
+      "deleteAppDataOnUninstall": false
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-portable.exe"
+    }
   }
 }

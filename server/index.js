@@ -512,7 +512,55 @@ wss.on('connection', (ws) => {
   );
 });
 
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`\n  Markdown 本地编辑器已启动`);
-  console.log(`  打开浏览器访问: http://127.0.0.1:${PORT}\n`);
-});
+/**
+ * Start HTTP + WebSocket server.
+ * @param {{ port?: number, host?: string }} [options]
+ * @returns {Promise<{ server: import('http').Server, port: number, host: string, url: string }>}
+ */
+function startServer(options = {}) {
+  const port = options.port !== undefined ? options.port : PORT;
+  const host = options.host || '127.0.0.1';
+
+  return new Promise((resolve, reject) => {
+    const onError = (err) => {
+      server.off('listening', onListening);
+      reject(err);
+    };
+    const onListening = () => {
+      server.off('error', onError);
+      const addr = server.address();
+      const actualPort = typeof addr === 'object' && addr ? addr.port : port;
+      const url = `http://${host}:${actualPort}`;
+      console.log(`\n  Markdown 本地编辑器已启动`);
+      console.log(`  访问地址: ${url}\n`);
+      resolve({ server, port: actualPort, host, url });
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(port, host);
+  });
+}
+
+function stopServer() {
+  return new Promise((resolve) => {
+    if (watcher) {
+      watcher.close().catch(() => {});
+      watcher = null;
+    }
+    if (!server.listening) {
+      resolve();
+      return;
+    }
+    wss.clients.forEach((c) => c.close());
+    server.close(() => resolve());
+  });
+}
+
+module.exports = { startServer, stopServer, app, server };
+
+if (require.main === module) {
+  startServer().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}
