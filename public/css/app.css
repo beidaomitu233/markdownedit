@@ -20,6 +20,7 @@ html, body {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  background: var(--bg-shell, var(--bg-sidebar));
 }
 
 button, input { font-family: inherit; color: inherit; }
@@ -38,7 +39,7 @@ button {
   justify-content: space-between;
   flex-shrink: 0;
   background: var(--bg-titlebar, var(--bg-sidebar));
-  border-bottom: 1px solid var(--border);
+  border-bottom: none;
   z-index: 40;
   user-select: none;
 }
@@ -138,25 +139,30 @@ button {
 body.is-electron .win-controls { display: flex; }
 body:not(.is-electron) .win-controls { display: none !important; }
 
-/* ─── Main ─── */
+/* ─── Main: shell (sidebar color) + content panel with curved join ─── */
 .main {
   flex: 1;
   min-height: 0;
   display: flex;
   position: relative;
+  background: var(--bg-shell, var(--bg-sidebar));
+  /* room so bottom curve of content panel is visible against shell */
+  padding: 0 0 0 0;
+  overflow: hidden;
 }
 
-/* ─── File explorer ─── */
+/* ─── File explorer (sits in shell, no hard seam) ─── */
 .sidebar {
   width: var(--sidebar-width);
   min-width: 160px;
   max-width: 420px;
-  background: var(--bg-sidebar);
-  border-right: 1px solid var(--border);
+  background: transparent;
+  border-right: none;
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
   user-select: none;
+  z-index: 2;
 }
 
 .sidebar.collapsed { display: none; }
@@ -264,18 +270,20 @@ body:not(.is-electron) .win-controls { display: none !important; }
 .tree-children.collapsed { display: none; }
 
 .sidebar-resizer {
-  width: 3px;
+  width: 4px;
   cursor: col-resize;
   flex-shrink: 0;
   background: transparent;
+  z-index: 3;
+  position: relative;
 }
 .sidebar-resizer:hover,
 .sidebar-resizer.dragging {
-  background: color-mix(in srgb, var(--fg-accent) 45%, transparent);
+  background: color-mix(in srgb, var(--fg-accent) 35%, transparent);
 }
 .sidebar.collapsed + .sidebar-resizer { display: none; }
 
-/* ─── Editor + seamless outline (no border, fused with content) ─── */
+/* ─── Content panel: #181818 with Codex-style rounded join ─── */
 .editor-area {
   flex: 1;
   min-width: 0;
@@ -283,6 +291,25 @@ body:not(.is-electron) .win-controls { display: none !important; }
   flex-direction: row;
   background: var(--bg);
   position: relative;
+  /* Curved seam where content meets sidebar (see Codex reference) */
+  border-radius: var(--panel-radius, 16px) 0 0 var(--panel-radius, 16px);
+  overflow: hidden;
+  z-index: 1;
+  /* subtle lift so the curve reads against shell */
+  box-shadow: -1px 0 0 color-mix(in srgb, #000 18%, transparent);
+}
+
+/* When sidebar hidden, content is full-bleed (no left curve needed) */
+.sidebar.collapsed ~ .sidebar-resizer + .editor-area,
+.main:not(:has(.sidebar:not(.collapsed))) .editor-area {
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* Prefer explicit class toggled by JS for broader support */
+.editor-area.full-bleed {
+  border-radius: 0;
+  box-shadow: none;
 }
 
 .editor-main {
@@ -292,6 +319,7 @@ body:not(.is-electron) .win-controls { display: none !important; }
   flex-direction: column;
   background: var(--bg);
   position: relative;
+  border-radius: inherit;
 }
 
 /* Hot edge: hover left of content to reveal outline */

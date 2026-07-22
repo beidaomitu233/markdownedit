@@ -346,6 +346,8 @@
 
   function applyChromeVisibility() {
     el.sidebar?.classList.toggle('collapsed', state.sidebarCollapsed);
+    // full-bleed content when file tree hidden — no curved join
+    $('#editor-area')?.classList.toggle('full-bleed', state.sidebarCollapsed);
     applyOutlineVisibility();
   }
 

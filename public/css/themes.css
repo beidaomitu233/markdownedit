@@ -12,6 +12,7 @@
   --bg-code: #f5f5f5;
   --bg-overlay: rgba(255, 255, 255, 0.92);
   --bg-titlebar: #ffffff;
+  --bg-shell: #f3f3f3;
 
   --fg: #333333;
   --fg-secondary: #6a6a6a;
@@ -41,19 +42,21 @@
   --titlebar-height: 36px;
   --content-max: 800px;
   --radius: 4px;
+  --panel-radius: 14px;
 }
 
-/* Codex dark — #1a212d #19212c #181818 #2d2d2d #1f1f1f */
+/* Codex dark: content #181818 · sidebar #1a212c · curved join */
 [data-theme="dark"] {
-  --bg: #1a212d;
-  --bg-sidebar: #181818;
+  --bg: #181818;
+  --bg-sidebar: #1a212c;
   --bg-hover: #2d2d2d;
-  --bg-active: #2d2d2d;
+  --bg-active: #243040;
   --bg-elevated: #1f1f1f;
   --bg-input: #1f1f1f;
-  --bg-code: #181818;
-  --bg-overlay: rgba(25, 33, 44, 0.96);
-  --bg-titlebar: #19212c;
+  --bg-code: #121212;
+  --bg-overlay: rgba(26, 33, 44, 0.96);
+  --bg-titlebar: #1a212c;
+  --bg-shell: #1a212c;
 
   --fg: #e6edf3;
   --fg-secondary: #b0b8c1;
@@ -62,7 +65,7 @@
   --fg-link: #79b8ff;
   --fg-accent: #79b8ff;
 
-  --border: #1f1f1f;
+  --border: transparent;
   --border-soft: #2d2d2d;
   --border-focus: #79b8ff;
 
@@ -74,4 +77,5 @@
   --scroll-thumb-hover: rgba(255, 255, 255, 0.18);
 
   --shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
+  --panel-radius: 16px;
 }
