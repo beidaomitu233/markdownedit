@@ -428,7 +428,7 @@
     });
   }
 
-  function createPane() {
+  function createPane(atIndex = -1) {
     if (state.panes.length >= 3) {
       alert('最多支持 3 个分栏');
       return null;
@@ -442,12 +442,158 @@
       root: null,
       host: null,
     };
-    state.panes.push(pane);
+    if (atIndex >= 0 && atIndex < state.panes.length) {
+      state.panes.splice(atIndex, 0, pane);
+    } else {
+      state.panes.push(pane);
+    }
     state.activePaneId = id;
     mountPanesDOM();
     ensurePanesVisible();
     updateStatus();
     return pane;
+  }
+
+  /** Move a tab into another pane; optional create split on left/right of target */
+  function moveTabToSplit(path, fromPaneId, side) {
+    const from = getPane(fromPaneId);
+    if (!from || !from.tabs.includes(path)) return;
+
+    if (state.panes.length >= 3) {
+      const edge = side === 'left' ? state.panes[0] : state.panes[state.panes.length - 1];
+      if (edge.id === fromPaneId) return;
+      relocateTab(path, fromPaneId, edge.id);
+      return;
+    }
+
+    flushPane(from);
+    // snapshot before mutations
+    const fromIdx = state.panes.findIndex((p) => p.id === fromPaneId);
+    from.tabs = from.tabs.filter((t) => t !== path);
+    if (from.activePath === path) {
+      from.activePath = from.tabs[from.tabs.length - 1] || null;
+    }
+
+    const insertAt = side === 'left' ? fromIdx : fromIdx + 1;
+    const destId = `pane-${++paneSeq}`;
+    const dest = {
+      id: destId,
+      tabs: [path],
+      activePath: path,
+      vditor: null,
+      root: null,
+      host: null,
+    };
+    state.panes.splice(Math.max(0, Math.min(insertAt, state.panes.length)), 0, dest);
+
+    // drop empty source
+    if (!from.tabs.length) {
+      const i = state.panes.findIndex((p) => p.id === fromPaneId);
+      if (i >= 0) {
+        const gone = state.panes[i];
+        if (gone.vditor) {
+          try {
+            gone.vditor.destroy();
+          } catch {
+            /* ignore */
+          }
+        }
+        state.panes.splice(i, 1);
+      }
+    }
+
+    state.activePaneId = destId;
+    mountPanesDOM();
+    ensurePanesVisible();
+    updateOutline();
+    updateStatus();
+    renderTree();
+  }
+
+  function relocateTab(path, fromPaneId, toPaneId) {
+    if (fromPaneId === toPaneId) return;
+    const from = getPane(fromPaneId);
+    const to = getPane(toPaneId);
+    if (!from || !to) return;
+    flushPane(from);
+    flushPane(to);
+    from.tabs = from.tabs.filter((t) => t !== path);
+    if (from.activePath === path) from.activePath = from.tabs[from.tabs.length - 1] || null;
+    if (!to.tabs.includes(path)) to.tabs.push(path);
+    to.activePath = path;
+    if (!from.tabs.length && state.panes.length > 1) {
+      closePane(from.id);
+    } else {
+      mountPanesDOM();
+    }
+    ensurePanesVisible();
+    const live = getPane(toPaneId) || getActivePane();
+    if (live) {
+      setActivePane(live.id);
+      const doc = state.docs.get(path);
+      if (doc && live.activePath === path) initVditor(live, doc.content);
+    }
+    updateOutline();
+    updateStatus();
+    renderTree();
+  }
+
+  let dragTabPayload = null;
+
+  function ensureSplitOverlay() {
+    if (!el.panes) return null;
+    let overlay = el.panes.querySelector('.split-drop-overlay');
+    if (!overlay) {
+      overlay = document.createElement('div');
+      overlay.className = 'split-drop-overlay';
+      overlay.innerHTML =
+        '<div class="split-zone left" data-side="left" data-hint="在左侧打开"></div>' +
+        '<div class="split-zone right" data-side="right" data-hint="在右侧打开"></div>';
+      el.panes.appendChild(overlay);
+      overlay.querySelectorAll('.split-zone').forEach((zone) => {
+        zone.addEventListener('dragenter', (e) => {
+          e.preventDefault();
+          zone.classList.add('hot');
+        });
+        zone.addEventListener('dragover', (e) => {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+          zone.classList.add('hot');
+        });
+        zone.addEventListener('dragleave', () => zone.classList.remove('hot'));
+        zone.addEventListener('drop', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          zone.classList.remove('hot');
+          hideSplitOverlay();
+          const side = zone.dataset.side;
+          let payload = dragTabPayload;
+          try {
+            const raw = e.dataTransfer.getData('application/x-md-tab') || e.dataTransfer.getData('text/plain');
+            if (raw) payload = JSON.parse(raw);
+          } catch {
+            /* use dragTabPayload */
+          }
+          if (!payload?.path || !payload?.fromPaneId) return;
+          moveTabToSplit(payload.path, payload.fromPaneId, side);
+          dragTabPayload = null;
+        });
+      });
+    }
+    return overlay;
+  }
+
+  function showSplitOverlay() {
+    const overlay = ensureSplitOverlay();
+    if (overlay) overlay.classList.add('active');
+  }
+
+  function hideSplitOverlay() {
+    const overlay = el.panes?.querySelector('.split-drop-overlay');
+    if (overlay) {
+      overlay.classList.remove('active');
+      overlay.querySelectorAll('.split-zone').forEach((z) => z.classList.remove('hot'));
+    }
   }
 
   function closePane(paneId) {
@@ -620,7 +766,11 @@
         'tab' +
         (path === pane.activePath ? ' active' : '') +
         (isDirty(doc) ? ' dirty' : '');
-      t.title = path;
+      t.title = path + '（拖到内容区左右边缘可分栏）';
+      t.draggable = true;
+      t.dataset.path = path;
+      t.dataset.paneId = pane.id;
+
       const name = document.createElement('span');
       name.className = 'tab-name';
       name.textContent = doc.name;
@@ -635,7 +785,50 @@
       t.appendChild(name);
       t.appendChild(close);
       t.addEventListener('click', () => activateTab(pane, path));
+
+      t.addEventListener('dragstart', (e) => {
+        dragTabPayload = { path, fromPaneId: pane.id };
+        const payload = JSON.stringify(dragTabPayload);
+        e.dataTransfer.setData('application/x-md-tab', payload);
+        e.dataTransfer.setData('text/plain', payload);
+        e.dataTransfer.effectAllowed = 'move';
+        t.classList.add('dragging');
+        requestAnimationFrame(() => showSplitOverlay());
+      });
+      t.addEventListener('dragend', () => {
+        t.classList.remove('dragging');
+        hideSplitOverlay();
+        dragTabPayload = null;
+      });
+
       pane.tabsEl.appendChild(t);
+    }
+
+    // Drop onto this pane's tab bar → move tab into this pane (once per bar)
+    if (!pane.tabsEl.dataset.dropBound) {
+      pane.tabsEl.dataset.dropBound = '1';
+      pane.tabsEl.addEventListener('dragover', (e) => {
+        if (!dragTabPayload) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+      });
+      pane.tabsEl.addEventListener('drop', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        hideSplitOverlay();
+        let payload = dragTabPayload;
+        try {
+          const raw =
+            e.dataTransfer.getData('application/x-md-tab') || e.dataTransfer.getData('text/plain');
+          if (raw) payload = JSON.parse(raw);
+        } catch {
+          /* ignore */
+        }
+        if (!payload?.path || !payload?.fromPaneId) return;
+        if (payload.fromPaneId === pane.id) return;
+        relocateTab(payload.path, payload.fromPaneId, pane.id);
+        dragTabPayload = null;
+      });
     }
   }
 
