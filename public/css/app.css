@@ -10,7 +10,7 @@ html, body {
   height: 100%;
   overflow: hidden;
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: 14.5px;
   color: var(--fg);
   background: var(--bg);
   -webkit-font-smoothing: antialiased;
@@ -176,7 +176,7 @@ body:not(.is-electron) .win-controls { display: none !important; }
 }
 
 .side-label {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;
@@ -194,7 +194,7 @@ body:not(.is-electron) .win-controls { display: none !important; }
 
 .ws-name {
   padding: 2px 18px 10px;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--fg-secondary);
   letter-spacing: 0.03em;
@@ -265,7 +265,7 @@ body:not(.is-electron) .win-controls { display: none !important; }
 }
 .tree-icon.md { color: var(--fg-accent); }
 .tree-name {
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1.4;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -419,7 +419,7 @@ body:not(.is-electron) .win-controls { display: none !important; }
   width: 100%;
   text-align: left;
   padding: 5px 10px;
-  font-size: 12.5px;
+  font-size: 13.5px;
   color: var(--fg-secondary);
   white-space: nowrap;
   overflow: hidden;
@@ -545,8 +545,59 @@ body:not(.is-electron) .win-controls { display: none !important; }
   flex: 1;
   min-height: 0;
   display: flex;
+  position: relative;
 }
 .panes[hidden] { display: none !important; }
+
+/* VS Code-style edge drop zones while dragging a tab */
+.split-drop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 50;
+  display: none;
+  pointer-events: none;
+}
+.split-drop-overlay.active {
+  display: block;
+  pointer-events: auto;
+}
+.split-zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 28%;
+  max-width: 220px;
+  min-width: 72px;
+  transition: background 0.12s ease, box-shadow 0.12s ease;
+}
+.split-zone.left {
+  left: 0;
+  border-radius: 8px 0 0 8px;
+}
+.split-zone.right {
+  right: 0;
+  border-radius: 0 8px 8px 0;
+}
+.split-zone.hot {
+  background: color-mix(in srgb, var(--fg-accent) 18%, transparent);
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--fg-accent) 55%, transparent);
+}
+.split-zone.hot::after {
+  content: attr(data-hint);
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  font-size: 12px;
+  color: var(--fg);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  padding: 6px 10px;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: var(--shadow);
+}
 
 .pane {
   flex: 1;
@@ -578,14 +629,16 @@ body:not(.is-electron) .win-controls { display: none !important; }
   gap: 6px;
   height: 30px;
   padding: 0 12px;
-  font-size: 12.5px;
+  font-size: 13.5px;
   color: var(--fg-muted);
   background: transparent;
   border: none;
   border-radius: 8px 8px 0 0;
   max-width: 180px;
   white-space: nowrap;
+  cursor: grab;
 }
+.pane .tab:active { cursor: grabbing; }
 .pane .tab.active {
   color: var(--fg);
   background: var(--bg);
@@ -666,7 +719,7 @@ body:not(.is-electron) .win-controls { display: none !important; }
   padding: 36px 8px 120px !important;
   box-sizing: border-box !important;
   font-family: var(--font-editor) !important;
-  font-size: 16px !important;
+  font-size: 17px !important;
   line-height: 1.8 !important;
   color: var(--fg) !important;
   background: transparent !important;
@@ -699,50 +752,79 @@ body:not(.is-electron) .win-controls { display: none !important; }
 .vditor-host .vditor-wysiwyg a,
 .vditor-host .vditor-ir a { color: var(--fg-link) !important; }
 
-/* Inline code */
-.vditor-host .vditor-wysiwyg code:not(.hljs),
-.vditor-host .vditor-ir code:not(.hljs) {
+/* Inline code — light chip, not a second box */
+.vditor-host .vditor-wysiwyg p code,
+.vditor-host .vditor-wysiwyg li code,
+.vditor-host .vditor-wysiwyg td code,
+.vditor-host .vditor-ir p code,
+.vditor-host .vditor-ir li code {
   background: color-mix(in srgb, var(--fg) 8%, transparent) !important;
   color: var(--fg) !important;
   border-radius: 4px;
   padding: 0.12em 0.4em;
   font-family: var(--font-mono) !important;
-  font-size: 0.9em;
+  font-size: 0.92em;
+  border: none !important;
 }
 
-/* Fenced code blocks — single editor surface, Vditor hljs only */
-.vditor-host .vditor-wysiwyg div[data-type="code-block"],
-.vditor-host .vditor-wysiwyg .vditor-wysiwyg__block[data-type="code-block"] {
+/*
+ * Fenced code: ONE surface only
+ * structure: .vditor-wysiwyg__block[data-type=code-block] > pre.vditor-wysiwyg__pre > code
+ */
+.vditor-host .vditor-wysiwyg__block[data-type="code-block"],
+.vditor-host .vditor-wysiwyg div[data-type="code-block"] {
   background: var(--bg-code) !important;
-  border-radius: 8px !important;
   border: 1px solid var(--border-soft) !important;
+  border-radius: 8px !important;
   margin: 1em 0 !important;
+  padding: 0 !important;
   overflow: hidden;
+  box-shadow: none !important;
 }
-.vditor-host .vditor-wysiwyg pre,
-.vditor-host .vditor-ir pre {
-  background: var(--bg-code) !important;
-  border-radius: 8px !important;
-  border: 1px solid var(--border-soft) !important;
+/* pre / code: no second/third frame or fill */
+.vditor-host .vditor-wysiwyg__block[data-type="code-block"] pre,
+.vditor-host .vditor-wysiwyg__block[data-type="code-block"] .vditor-wysiwyg__pre,
+.vditor-host .vditor-wysiwyg div[data-type="code-block"] pre {
+  background: transparent !important;
+  border: none !important;
+  border-radius: 0 !important;
+  margin: 0 !important;
   padding: 14px 16px !important;
   overflow-x: auto;
   font-family: var(--font-mono) !important;
-  font-size: 13.5px !important;
+  font-size: 14px !important;
   line-height: 1.55 !important;
   white-space: pre-wrap !important;
-  word-break: normal !important;
+  box-shadow: none !important;
 }
-.vditor-host .vditor-wysiwyg pre code,
-.vditor-host .vditor-ir pre code {
+.vditor-host .vditor-wysiwyg__block[data-type="code-block"] code,
+.vditor-host .vditor-wysiwyg div[data-type="code-block"] code {
   background: transparent !important;
-  padding: 0 !important;
   border: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border-radius: 0 !important;
   font-family: inherit !important;
-  white-space: inherit !important;
+  font-size: inherit !important;
+  color: var(--fg) !important;
+  box-shadow: none !important;
+  display: block;
 }
-/* Preserve hljs token colors when Vditor applies them */
-.vditor-host pre code.hljs span {
+.vditor-host .vditor-wysiwyg__block[data-type="code-block"] code span {
   background: transparent !important;
+}
+/* Generic pre outside code-block (fallback): single style */
+.vditor-host .vditor-wysiwyg > pre,
+.vditor-host .vditor-ir > pre {
+  background: var(--bg-code) !important;
+  border: 1px solid var(--border-soft) !important;
+  border-radius: 8px !important;
+  padding: 14px 16px !important;
+}
+.vditor-host .vditor-wysiwyg > pre code {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
 }
 
 /* Blockquote / tables / lists — standard md look */
