@@ -4,7 +4,7 @@
 :root,
 [data-theme="light"] {
   --bg: #ffffff;
-  --bg-sidebar: #f8f8f8;
+  --bg-sidebar: #ffffff;
   --bg-hover: #eeeeee;
   --bg-active: #e6f0fa;
   --bg-elevated: #ffffff;
