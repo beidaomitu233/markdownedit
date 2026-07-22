@@ -4,6 +4,10 @@ contextBridge.exposeInMainWorld('desktop', {
   isElectron: true,
   pickFolder: () => ipcRenderer.invoke('desktop:pickFolder'),
   getAppInfo: () => ipcRenderer.invoke('desktop:getAppInfo'),
+  minimize: () => ipcRenderer.invoke('window:minimize'),
+  maximize: () => ipcRenderer.invoke('window:maximize'),
+  close: () => ipcRenderer.invoke('window:close'),
+  isMaximized: () => ipcRenderer.invoke('window:isMaximized'),
   onOpenFolder: (callback) => {
     if (typeof callback !== 'function') return () => {};
     const handler = (_event, folderPath) => callback(folderPath);
@@ -15,5 +19,11 @@ contextBridge.exposeInMainWorld('desktop', {
     const handler = (_event, cmd) => callback(cmd);
     ipcRenderer.on('desktop:command', handler);
     return () => ipcRenderer.removeListener('desktop:command', handler);
+  },
+  onMaximizeChanged: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const handler = (_event, maximized) => callback(maximized);
+    ipcRenderer.on('desktop:maximize-changed', handler);
+    return () => ipcRenderer.removeListener('desktop:maximize-changed', handler);
   },
 });

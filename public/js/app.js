@@ -13,10 +13,9 @@
     activePaneId: null,
     editorMode: localStorage.getItem('md-mode') || 'ir', // ir | wysiwyg | sv
     theme: localStorage.getItem('md-theme') || 'dark',
-    // Default: show left panel (files + outline). Hide with Ctrl+B while writing.
+    // File explorer | Outline (content-left) | Editor — each hideable
     sidebarCollapsed: localStorage.getItem('md-sidebar') === '1',
-    filesBlockOpen: localStorage.getItem('md-files-block') !== '0',
-    outlineBlockOpen: localStorage.getItem('md-outline-block') !== '0',
+    outlineCollapsed: localStorage.getItem('md-outline') === '1',
     suppressFs: false,
     contextTarget: null,
     ws: null,
@@ -39,9 +38,9 @@
     panes: $('#panes'),
     tabs: $('#tabs'),
     sidebar: $('#sidebar'),
+    outlinePanel: $('#outline-panel'),
     outlineList: $('#outline-list'),
-    blockFiles: $('#block-files'),
-    blockOutline: $('#block-outline'),
+    winControls: $('#win-controls'),
     folderModal: $('#folder-modal'),
     folderPathInput: $('#folder-path-input'),
     driveList: $('#drive-list'),
@@ -341,17 +340,9 @@
     el.panes.hidden = !hasTabs;
   }
 
-  function applySideBlocks() {
-    if (el.blockFiles) {
-      el.blockFiles.classList.toggle('collapsed-body', !state.filesBlockOpen);
-      const chev = el.blockFiles.querySelector('.chev');
-      if (chev) chev.textContent = state.filesBlockOpen ? '▾' : '▸';
-    }
-    if (el.blockOutline) {
-      el.blockOutline.classList.toggle('collapsed-body', !state.outlineBlockOpen);
-      const chev = el.blockOutline.querySelector('.chev');
-      if (chev) chev.textContent = state.outlineBlockOpen ? '▾' : '▸';
-    }
+  function applyChromeVisibility() {
+    el.sidebar?.classList.toggle('collapsed', state.sidebarCollapsed);
+    el.outlinePanel?.classList.toggle('collapsed', state.outlineCollapsed);
   }
 
   function createPane() {
@@ -934,16 +925,11 @@
     }
   }
 
-  function toggleOutlineBlock() {
-    state.outlineBlockOpen = !state.outlineBlockOpen;
-    localStorage.setItem('md-outline-block', state.outlineBlockOpen ? '1' : '0');
-    applySideBlocks();
-  }
-
-  function toggleFilesBlock() {
-    state.filesBlockOpen = !state.filesBlockOpen;
-    localStorage.setItem('md-files-block', state.filesBlockOpen ? '1' : '0');
-    applySideBlocks();
+  function toggleOutlinePanel() {
+    state.outlineCollapsed = !state.outlineCollapsed;
+    localStorage.setItem('md-outline', state.outlineCollapsed ? '1' : '0');
+    applyChromeVisibility();
+    if (!state.outlineCollapsed) updateOutline();
   }
 
   // ───────── Global search (overlay) ─────────
@@ -1313,14 +1299,14 @@
 
   function toggleSidebar() {
     state.sidebarCollapsed = !state.sidebarCollapsed;
-    el.sidebar.classList.toggle('collapsed', state.sidebarCollapsed);
-    document.body.classList.toggle('focus-write', state.sidebarCollapsed);
     localStorage.setItem('md-sidebar', state.sidebarCollapsed ? '1' : '0');
+    applyChromeVisibility();
   }
 
-  function setupSidebarResizer() {
-    const resizer = $('#sidebar-resizer');
-    if (!resizer) return;
+  function setupColumnResizer(resizerSel, panelSel, cssVar, storageKey, minW, maxW) {
+    const resizer = $(resizerSel);
+    const panel = $(panelSel);
+    if (!resizer || !panel) return;
     let dragging = false;
     resizer.addEventListener('mousedown', (e) => {
       dragging = true;
@@ -1328,18 +1314,49 @@
       e.preventDefault();
     });
     window.addEventListener('mousemove', (e) => {
-      if (!dragging || !el.sidebar) return;
-      const left = el.sidebar.getBoundingClientRect().left;
-      const w = Math.min(420, Math.max(180, e.clientX - left));
-      document.documentElement.style.setProperty('--sidebar-width', w + 'px');
-      localStorage.setItem('md-sidebar-w', String(w));
+      if (!dragging) return;
+      const left = panel.getBoundingClientRect().left;
+      const w = Math.min(maxW, Math.max(minW, e.clientX - left));
+      document.documentElement.style.setProperty(cssVar, w + 'px');
+      localStorage.setItem(storageKey, String(w));
     });
     window.addEventListener('mouseup', () => {
+      if (!dragging) return;
       dragging = false;
       resizer.classList.remove('dragging');
     });
-    const saved = localStorage.getItem('md-sidebar-w');
-    if (saved) document.documentElement.style.setProperty('--sidebar-width', saved + 'px');
+    const saved = localStorage.getItem(storageKey);
+    if (saved) document.documentElement.style.setProperty(cssVar, saved + 'px');
+  }
+
+  function setupSidebarResizer() {
+    setupColumnResizer('#sidebar-resizer', '#sidebar', '--sidebar-width', 'md-sidebar-w', 160, 420);
+    setupColumnResizer('#outline-resizer', '#outline-panel', '--outline-width', 'md-outline-w', 140, 360);
+  }
+
+  function setupWindowControls() {
+    if (!isDesktopApp()) return;
+    document.body.classList.add('is-electron');
+    if (el.winControls) el.winControls.hidden = false;
+
+    const maxBtn = $('#win-max');
+    const setMaxIcon = (maximized) => {
+      if (!maxBtn) return;
+      maxBtn.innerHTML = maximized
+        ? '<svg width="10" height="10" viewBox="0 0 10 10"><path d="M3 1.5h5.5v5.5H3z" fill="none" stroke="currentColor" stroke-width="1.1"/><path d="M1.5 3.5h5.5v5.5H1.5z" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>'
+        : '<svg width="10" height="10" viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>';
+      maxBtn.title = maximized ? '还原' : '最大化';
+    };
+
+    $('#win-min')?.addEventListener('click', () => window.desktop.minimize());
+    $('#win-max')?.addEventListener('click', async () => {
+      const maximized = await window.desktop.maximize();
+      setMaxIcon(maximized);
+    });
+    $('#win-close')?.addEventListener('click', () => window.desktop.close());
+
+    window.desktop.isMaximized?.().then(setMaxIcon).catch(() => {});
+    window.desktop.onMaximizeChanged?.(setMaxIcon);
   }
 
   function runCommand(cmd) {
@@ -1360,7 +1377,7 @@
         toggleSidebar();
         break;
       case 'toggle-outline':
-        toggleOutlineBlock();
+        toggleOutlinePanel();
         break;
       case 'toggle-search':
         openSearchOverlay();
@@ -1388,14 +1405,14 @@
       applyTheme(state.theme === 'dark' ? 'light' : 'dark')
     );
     $('#btn-toggle-sidebar')?.addEventListener('click', toggleSidebar);
+    $('#btn-toggle-outline')?.addEventListener('click', toggleOutlinePanel);
+    $('#outline-collapse')?.addEventListener('click', toggleOutlinePanel);
     $('#btn-save')?.addEventListener('click', () => saveActive());
     $('#btn-open-folder')?.addEventListener('click', openFolderModal);
     $('#btn-welcome-open')?.addEventListener('click', openFolderModal);
     $('#btn-refresh')?.addEventListener('click', () => refreshTree().catch(alert));
     $('#btn-new-file')?.addEventListener('click', () => createFile(''));
     $('#btn-new-folder')?.addEventListener('click', () => createFolder(''));
-    $('#toggle-files')?.addEventListener('click', toggleFilesBlock);
-    $('#toggle-outline-block')?.addEventListener('click', toggleOutlineBlock);
     $('#modal-close')?.addEventListener('click', closeFolderModal);
     $('#btn-open-path')?.addEventListener('click', async () => {
       const p = el.folderPathInput.value.trim();
@@ -1479,9 +1496,13 @@
         e.preventDefault();
         openFolderModal();
       }
-      if (mod && e.key.toLowerCase() === 'b') {
+      if (mod && e.key.toLowerCase() === 'b' && !e.shiftKey) {
         e.preventDefault();
         toggleSidebar();
+      }
+      if (mod && e.shiftKey && e.key.toLowerCase() === 'o') {
+        e.preventDefault();
+        toggleOutlinePanel();
       }
       if (mod && e.key === '\\') {
         e.preventDefault();
@@ -1519,14 +1540,11 @@
   // ───────── Init ─────────
   async function init() {
     applyTheme(state.theme);
-    if (state.sidebarCollapsed) {
-      el.sidebar.classList.add('collapsed');
-      document.body.classList.add('focus-write');
-    }
-    applySideBlocks();
+    applyChromeVisibility();
     if (el.statusMode) el.statusMode.textContent = state.editorMode.toUpperCase();
 
     setupSidebarResizer();
+    setupWindowControls();
     bindEvents();
     connectWs();
 

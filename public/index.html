@@ -10,72 +10,75 @@
 </head>
 <body>
   <div id="app">
-    <!-- Ultra-minimal chrome: only appears when hovering top edge (browser) -->
-    <header class="top-chrome" id="top-chrome">
-      <div class="top-left">
-        <button type="button" class="ghost-btn" id="btn-toggle-sidebar" title="文件 / 大纲 (Ctrl+B)">☰</button>
+    <!-- Custom title strip (frameless desktop) + hover chrome (browser) -->
+    <header class="titlebar" id="titlebar">
+      <div class="titlebar-drag">
+        <button type="button" class="ghost-btn sm" id="btn-toggle-sidebar" title="资源管理器 (Ctrl+B)">☰</button>
+        <button type="button" class="ghost-btn sm" id="btn-toggle-outline" title="大纲 (Ctrl+Shift+O)">☰≡</button>
         <span class="doc-title" id="window-title"></span>
         <span class="dirty-dot" id="dirty-dot" hidden>●</span>
       </div>
-      <div class="top-right">
-        <button type="button" class="ghost-btn" id="btn-theme" title="浅色 / 深色 (Ctrl+\)">◐</button>
+      <div class="titlebar-actions">
+        <button type="button" class="ghost-btn sm" id="btn-theme" title="浅色 / 深色">◐</button>
+        <!-- Window controls: only meaningful in Electron; always rendered, hidden in browser via CSS -->
+        <div class="win-controls" id="win-controls" hidden>
+          <button type="button" class="win-btn" id="win-min" title="最小化" aria-label="最小化">
+            <svg width="10" height="10" viewBox="0 0 10 10"><path d="M1 5h8" stroke="currentColor" stroke-width="1.2"/></svg>
+          </button>
+          <button type="button" class="win-btn" id="win-max" title="最大化" aria-label="最大化">
+            <svg width="10" height="10" viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+          </button>
+          <button type="button" class="win-btn win-close" id="win-close" title="关闭" aria-label="关闭">
+            <svg width="10" height="10" viewBox="0 0 10 10"><path d="M2 2l6 6M8 2L2 8" stroke="currentColor" stroke-width="1.2"/></svg>
+          </button>
+        </div>
       </div>
     </header>
 
     <div class="main">
-      <!-- Left: files + outline (both hideable with sidebar) -->
+      <!-- 1) File explorer only -->
       <aside class="sidebar" id="sidebar">
-        <div class="side-block" id="block-files">
-          <div class="side-head">
-            <button type="button" class="side-head-btn" id="toggle-files" aria-expanded="true">
-              <span class="chev">▾</span> 文件
-            </button>
-            <div class="side-head-actions">
-              <button type="button" class="ghost-btn sm" id="btn-open-folder" title="打开文件夹 (Ctrl+O)">📂</button>
-              <button type="button" class="ghost-btn sm" id="btn-new-file" title="新建 (Ctrl+N)" disabled>＋</button>
-              <button type="button" class="ghost-btn sm" id="btn-new-folder" title="新建文件夹" disabled hidden></button>
-              <button type="button" class="ghost-btn sm" id="btn-refresh" title="刷新" disabled>↻</button>
-            </div>
-          </div>
-          <div class="side-body" id="files-body">
-            <div class="ws-name" id="workspace-label" hidden></div>
-            <div class="tree-scroll" id="tree-scroll">
-              <div class="tree" id="file-tree"></div>
-              <div class="tree-empty" id="tree-empty">
-                <button type="button" class="link-btn" id="btn-welcome-open">打开文件夹</button>
-              </div>
-            </div>
+        <div class="side-head">
+          <span class="side-label">文件</span>
+          <div class="side-head-actions">
+            <button type="button" class="ghost-btn sm" id="btn-open-folder" title="打开文件夹 (Ctrl+O)">📂</button>
+            <button type="button" class="ghost-btn sm" id="btn-new-file" title="新建 (Ctrl+N)" disabled>＋</button>
+            <button type="button" class="ghost-btn sm" id="btn-new-folder" title="新建文件夹" disabled hidden></button>
+            <button type="button" class="ghost-btn sm" id="btn-refresh" title="刷新" disabled>↻</button>
           </div>
         </div>
-
-        <div class="side-block outline-block" id="block-outline">
-          <div class="side-head">
-            <button type="button" class="side-head-btn" id="toggle-outline-block" aria-expanded="true">
-              <span class="chev">▾</span> 大纲
-            </button>
-          </div>
-          <div class="side-body" id="outline-body">
-            <div class="outline-list" id="outline-list">
-              <div class="outline-empty">—</div>
-            </div>
+        <div class="ws-name" id="workspace-label" hidden></div>
+        <div class="tree-scroll" id="tree-scroll">
+          <div class="tree" id="file-tree"></div>
+          <div class="tree-empty" id="tree-empty">
+            <button type="button" class="link-btn" id="btn-welcome-open">打开文件夹</button>
           </div>
         </div>
       </aside>
-
       <div class="sidebar-resizer" id="sidebar-resizer" title="拖动调整宽度"></div>
 
-      <!-- Writing surface -->
+      <!-- 2) Outline — left of content (like Typora / reference) -->
+      <aside class="outline-panel" id="outline-panel">
+        <div class="outline-head">
+          <button type="button" class="outline-collapse" id="outline-collapse" title="收起大纲">«</button>
+        </div>
+        <div class="outline-list" id="outline-list">
+          <div class="outline-empty">—</div>
+        </div>
+      </aside>
+      <div class="outline-resizer" id="outline-resizer" title="拖动调整宽度"></div>
+
+      <!-- 3) Writing surface -->
       <section class="editor-area" id="editor-area">
         <div class="tabs" id="tabs" hidden></div>
         <div class="welcome" id="welcome">
           <p class="welcome-quiet">打开文件夹开始写作</p>
-          <p class="welcome-keys"><kbd>Ctrl</kbd>+<kbd>O</kbd> 打开 · <kbd>Ctrl</kbd>+<kbd>B</kbd> 侧栏 · <kbd>Ctrl</kbd>+<kbd>S</kbd> 保存</p>
+          <p class="welcome-keys"><kbd>Ctrl</kbd>+<kbd>O</kbd> 打开 · <kbd>Ctrl</kbd>+<kbd>B</kbd> 文件 · <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> 大纲</p>
         </div>
         <div class="panes" id="panes" hidden></div>
       </section>
     </div>
 
-    <!-- Status: only shows when dirty / hover bottom -->
     <footer class="status-bar" id="status-bar">
       <span id="status-path"></span>
       <span class="status-right">
@@ -85,7 +88,6 @@
     </footer>
   </div>
 
-  <!-- Search overlay (Ctrl+Shift+F) — not a permanent panel -->
   <div class="overlay" id="search-overlay" hidden>
     <div class="overlay-card search-card">
       <input type="search" id="search-input" placeholder="在工作区中搜索…" spellcheck="false" autocomplete="off" />
@@ -95,7 +97,6 @@
     </div>
   </div>
 
-  <!-- Folder picker (browser fallback; Electron uses native dialog) -->
   <div class="overlay" id="folder-modal" hidden>
     <div class="overlay-card modal-card">
       <div class="modal-head">
@@ -137,7 +138,6 @@
     <button type="button" data-action="delete" class="danger">删除</button>
   </div>
 
-  <!-- Hidden state hooks for JS compatibility -->
   <span id="status-mode" hidden></span>
   <span id="status-panes" hidden></span>
   <button type="button" id="btn-save" hidden disabled></button>
@@ -147,7 +147,11 @@
   <div id="dropdown-view" hidden></div>
   <div id="panel-explorer"></div>
   <div id="panel-search" hidden></div>
+  <div id="block-files"></div>
+  <div id="block-outline"></div>
   <div id="outline-rail" hidden></div>
+  <button type="button" id="toggle-files" hidden></button>
+  <button type="button" id="toggle-outline-block" hidden></button>
 
   <script src="https://cdn.jsdelivr.net/npm/vditor@3.10.9/dist/index.min.js"></script>
   <script src="/js/app.js"></script>

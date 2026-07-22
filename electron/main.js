@@ -1,7 +1,6 @@
 const { app, BrowserWindow, dialog, shell, Menu, ipcMain } = require('electron');
 const path = require('path');
 
-// Avoid packing issues when requiring server from asar
 const { startServer, stopServer } = require('../server/index.js');
 
 /** @type {BrowserWindow|null} */
@@ -33,10 +32,7 @@ function createMenu() {
           click: () => mainWindow?.webContents.send('desktop:command', 'save'),
         },
         { type: 'separator' },
-        {
-          label: '退出',
-          role: 'quit',
-        },
+        { label: '退出', role: 'quit' },
       ],
     },
     {
@@ -55,12 +51,13 @@ function createMenu() {
       label: '视图',
       submenu: [
         {
-          label: '侧边栏（文件 / 大纲）',
+          label: '资源管理器',
           accelerator: 'CmdOrCtrl+B',
           click: () => mainWindow?.webContents.send('desktop:command', 'toggle-sidebar'),
         },
         {
           label: '大纲',
+          accelerator: 'CmdOrCtrl+Shift+O',
           click: () => mainWindow?.webContents.send('desktop:command', 'toggle-outline'),
         },
         {
@@ -114,7 +111,9 @@ function createMenu() {
       ],
     },
   ];
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  // Keep accelerators; hide native menu bar (frameless chrome)
+  const menu = Menu.buildFromTemplate(template);
+  Menu.setApplicationMenu(menu);
 }
 
 async function pickFolder() {
@@ -127,7 +126,6 @@ async function pickFolder() {
 }
 
 async function createWindow() {
-  // port 0 = OS assigns free local port (avoid conflicts with browser mode)
   serverInfo = await startServer({ port: 0, host: '127.0.0.1' });
 
   mainWindow = new BrowserWindow({
@@ -137,7 +135,9 @@ async function createWindow() {
     minHeight: 560,
     show: false,
     backgroundColor: '#363b40',
-    title: 'Markdown 本地编辑器',
+    title: 'Markdown',
+    frame: false, // no system title bar — custom min/max/close
+    titleBarStyle: 'hidden',
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -161,6 +161,14 @@ async function createWindow() {
     mainWindow = null;
   });
 
+  // Sync maximize icon state
+  mainWindow.on('maximize', () => {
+    mainWindow?.webContents.send('desktop:maximize-changed', true);
+  });
+  mainWindow.on('unmaximize', () => {
+    mainWindow?.webContents.send('desktop:maximize-changed', false);
+  });
+
   await mainWindow.loadURL(serverInfo.url);
 }
 
@@ -173,6 +181,26 @@ ipcMain.handle('desktop:getAppInfo', () => ({
   name: app.getName(),
   isPackaged: app.isPackaged,
 }));
+
+ipcMain.handle('window:minimize', () => {
+  mainWindow?.minimize();
+});
+
+ipcMain.handle('window:maximize', () => {
+  if (!mainWindow) return false;
+  if (mainWindow.isMaximized()) {
+    mainWindow.unmaximize();
+    return false;
+  }
+  mainWindow.maximize();
+  return true;
+});
+
+ipcMain.handle('window:close', () => {
+  mainWindow?.close();
+});
+
+ipcMain.handle('window:isMaximized', () => !!mainWindow?.isMaximized());
 
 app.whenReady().then(async () => {
   createMenu();
