@@ -1,19 +1,11 @@
 # Markdown 本地编辑器
 
-运行在 Windows 本机端口的 Markdown 阅读/编辑器：左侧为 **VS Code 风格资源管理器**，编辑区为 **Typora 风格** 写作体验，支持浅色/深色主题与文件夹实时同步。
+运行在 Windows 本机端口的 Markdown 阅读/编辑器：
 
-## 解决的问题
-
-常见 Markdown 编辑器的痛点：
-
-- 每次打开新文件夹 / 新文件流程繁琐
-- 在目录里新建文档后，侧栏不能及时刷新
-
-本编辑器会：
-
-1. **一次打开工作区文件夹**，之后在树里点选即可阅读与编辑  
-2. 用 **chokidar 监听磁盘变化**，新建/删除/外部修改会自动反映到左侧资源管理器  
-3. 支持多标签、未保存提示、新建文件/文件夹、重命名、删除  
+- **Typora 风格** 即时渲染（IR）/ 所见即所得（WYSIWYG）
+- **VS Code 风格** 资源管理器 + 活动栏 + 最多 **3 栏**分屏
+- 大纲目录、全局搜索、图片粘贴、浅色/深色主题
+- 文件夹实时同步（新建文档自动出现在侧栏）
 
 ## 快速开始
 
@@ -25,19 +17,46 @@ npm start
 
 浏览器打开：**http://127.0.0.1:3456**
 
-（端口可通过环境变量 `PORT` 修改。）
+端口可通过环境变量 `PORT` 修改。
 
-## 功能一览
+## Gitflow
+
+本仓库按 **Gitflow** 管理：
+
+| 分支 | 用途 |
+|------|------|
+| `main` | 稳定可发布版本 |
+| `develop` | 集成分支 |
+| `feature/*` | 功能开发（从 `develop` 拉出，合并回 `develop`） |
+| `release/*` | 发版准备（可选） |
+| `hotfix/*` | 生产紧急修复（可选） |
+
+当前增强在 `feature/typora-wysiwyg-multpane` 开发，合并至 `develop` 后经验证再合入 `main`。
+
+```powershell
+# 开发新功能
+git checkout develop
+git pull
+git checkout -b feature/my-feature
+# ... 提交 ...
+git checkout develop
+git merge --no-ff feature/my-feature
+```
+
+## 功能
 
 | 功能 | 说明 |
 |------|------|
-| 打开文件夹 | 侧栏「打开文件夹」或欢迎页按钮；支持盘符浏览与路径粘贴 |
-| 资源管理器 | VS Code 风格树：展开/折叠、图标、右键菜单 |
-| 实时同步 | 磁盘变更（含外部新建文档）自动刷新树 |
-| 编辑模式 | 写作（Typora 感）/ 源码 / 分屏 / 预览 |
-| 主题 | 浅色 / 深色，右上角切换 |
-| 多标签 | 打开多个文件，脏标记 ● |
-| 保存 | `Ctrl+S`，状态栏显示已保存/未保存 |
+| 写作 (IR) | 最接近 Typora 的即时渲染 |
+| 所见即所得 | 纯 WYSIWYG 模式 |
+| 源码分屏 | 源码 + 预览 |
+| 资源管理器 | 打开文件夹、树浏览、右键新建/重命名/删除 |
+| 实时同步 | chokidar 监听磁盘，侧栏自动刷新 |
+| 多栏分屏 | 最多 3 栏，可对照阅读/编辑 |
+| 大纲 | 右侧标题目录，点击跳转 |
+| 全局搜索 | `Ctrl+Shift+F`，工作区内全文检索 |
+| 图片粘贴 | `Ctrl+V` 保存到文档旁 `assets/` 并插入相对路径 |
+| 主题 | 浅色 / 深色（配色参考 Typora） |
 
 ## 快捷键
 
@@ -46,35 +65,37 @@ npm start
 | `Ctrl+S` | 保存 |
 | `Ctrl+N` | 新建文件 |
 | `Ctrl+O` | 打开文件夹 |
-| `Ctrl+B` | 显示/隐藏侧栏 |
-| `Ctrl+\` | 切换浅色/深色主题 |
+| `Ctrl+B` | 侧边栏 |
+| `Ctrl+Shift+F` | 全局搜索 |
+| `Ctrl+\` | 切换主题 |
+| `Ctrl+V` | 粘贴图片（在编辑器内） |
+
+顶部「分栏」按钮：向右拆分编辑器（最多 3 栏）。右键文件可选「在侧栏打开」。
 
 ## 技术栈
 
-- **后端**：Node.js + Express + WebSocket + chokidar  
+- **后端**：Node.js · Express · WebSocket · chokidar  
+- **编辑器**：[Vditor](https://github.com/Vanessa219/vditor)（IR / WYSIWYG / SV）  
 - **前端**：原生 HTML/CSS/JS  
-- **渲染**：marked + highlight.js + github-markdown-css  
 
-> Typora 为商业闭源软件，本项目为**独立实现**的本地编辑器，UI/交互参考其写作体验与 VS Code 资源管理器布局，不包含 Typora 源码或授权组件。
+> Typora 为商业闭源软件。本项目为独立实现，交互与视觉尽量贴近 Typora，便于迁移习惯；不包含 Typora 源码或授权组件。
 
 ## 目录结构
 
 ```
 markdowedit/
 ├── package.json
-├── server/
-│   └── index.js          # 文件 API + 工作区监听
+├── server/index.js       # 文件 API、上传、搜索、监听
 ├── public/
 │   ├── index.html
-│   ├── css/
-│   │   ├── themes.css    # 浅/深色变量（Typora 感配色）
-│   │   └── app.css
-│   └── js/
-│       └── app.js
+│   ├── css/themes.css    # Typora 感浅/深色
+│   ├── css/app.css
+│   └── js/app.js
+├── samples/
 └── README.md
 ```
 
 ## 安全说明
 
-- 服务默认只监听 **127.0.0.1**，仅本机可访问  
-- 文件读写限制在当前打开的工作区目录内，防止路径穿越  
+- 默认只监听 `127.0.0.1`，仅本机可访问  
+- 文件读写限制在当前工作区内，防止路径穿越  
