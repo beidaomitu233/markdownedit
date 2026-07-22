@@ -11,7 +11,8 @@
     docs: new Map(),
     panes: [],
     activePaneId: null,
-    editorMode: localStorage.getItem('md-mode') || 'ir', // ir | wysiwyg | sv
+    // Feishu-style: always WYSIWYG (no click-to-source markdown)
+    editorMode: 'wysiwyg',
     theme: localStorage.getItem('md-theme') || 'dark',
     // File explorer hideable; outline: hover-reveal, pin to keep
     sidebarCollapsed: localStorage.getItem('md-sidebar') === '1',
@@ -128,29 +129,31 @@
     state.theme = theme;
     el.html.setAttribute('data-theme', theme);
     localStorage.setItem('md-theme', theme);
+    const hljsLink = document.getElementById('hljs-theme');
+    if (hljsLink) {
+      hljsLink.href =
+        theme === 'dark'
+          ? 'https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11.11.1/build/styles/github-dark.min.css'
+          : 'https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11.11.1/build/styles/github.min.css';
+    }
     for (const pane of state.panes) {
       if (pane.vditor) {
-        try {
-          pane.vditor.setTheme(
-            theme === 'dark' ? 'dark' : 'classic',
-            theme === 'dark' ? 'dark' : 'light',
-            theme === 'dark' ? 'native' : 'github'
-          );
-        } catch {
-          /* older vditor */
-        }
+        // Full recreate so WYSIWYG + hljs theme stay in sync
+        recreateVditor(pane);
       }
     }
   }
 
   function setEditorMode(mode) {
-    state.editorMode = mode;
-    localStorage.setItem('md-mode', mode);
-    if (el.statusMode) el.statusMode.textContent = mode.toUpperCase();
+    // Keep WYSIWYG as primary Feishu-like experience; still allow sv via menu
+    const next = mode === 'sv' ? 'sv' : 'wysiwyg';
+    state.editorMode = next;
+    localStorage.setItem('md-mode', next);
+    if (el.statusMode) el.statusMode.textContent = next.toUpperCase();
     for (const pane of state.panes) {
       if (pane.vditor) {
         try {
-          pane.vditor.setCurrentMode(mode);
+          pane.vditor.setCurrentMode(next);
         } catch {
           recreateVditor(pane);
         }
@@ -784,10 +787,13 @@
     const docPath = pane.activePath;
     const displayValue = content || '';
 
+    const hljsStyle = state.theme === 'dark' ? 'github-dark' : 'github';
+
     // eslint-disable-next-line no-undef
     pane.vditor = new Vditor(hostId, {
       height: '100%',
-      mode: state.editorMode,
+      // Feishu-like: pure WYSIWYG — never flash raw markdown on focus
+      mode: state.editorMode === 'sv' ? 'sv' : 'wysiwyg',
       value: displayValue,
       theme: state.theme === 'dark' ? 'dark' : 'classic',
       icon: 'material',
@@ -797,21 +803,25 @@
       outline: { enable: false },
       counter: { enable: false },
       tab: '  ',
+      typewriterMode: false,
       preview: {
         theme: {
           current: state.theme === 'dark' ? 'dark' : 'light',
         },
         hljs: {
-          style: state.theme === 'dark' ? 'native' : 'github',
+          enable: true,
+          style: hljsStyle,
           lineNumber: false,
         },
         markdown: {
           toc: true,
           mark: true,
+          sanitize: false,
+          codeBlockPreview: true,
+          mathBlockPreview: true,
         },
         actions: [],
       },
-      // Typora essence: no permanent toolbar — markdown shortcuts only
       toolbar: [],
       upload: {
         accept: 'image/*',
@@ -823,7 +833,10 @@
       },
       input() {
         onVditorInput(pane);
-        requestAnimationFrame(() => fixRenderedImages(pane));
+        requestAnimationFrame(() => {
+          fixRenderedImages(pane);
+          enhanceCodeBlocks(pane);
+        });
       },
       after() {
         const root = mount;
@@ -848,9 +861,41 @@
           true
         );
         fixRenderedImages(pane);
+        enhanceCodeBlocks(pane);
         updateOutline();
       },
     });
+  }
+
+  /** Ensure fenced code blocks get language class + hljs colors */
+  function enhanceCodeBlocks(pane) {
+    if (!pane?.host) return;
+    const root = pane.host;
+    root.querySelectorAll('pre code').forEach((code) => {
+      // language-xxx from Vditor or class="language-js"
+      if (!code.className || !/language-|hljs/.test(code.className)) {
+        const lang =
+          code.getAttribute('data-language') ||
+          code.parentElement?.getAttribute('data-language') ||
+          '';
+        if (lang) code.classList.add(`language-${lang}`, 'hljs');
+        else code.classList.add('hljs');
+      } else if (!code.classList.contains('hljs')) {
+        code.classList.add('hljs');
+      }
+      if (typeof hljs !== 'undefined' && !code.dataset.hljsDone) {
+        try {
+          // Only highlight if not already tokenized
+          if (!code.querySelector('.hljs-keyword, .hljs-string, .hljs-comment')) {
+            hljs.highlightElement(code);
+          }
+          code.dataset.hljsDone = '1';
+        } catch {
+          /* ignore */
+        }
+      }
+    });
+    // Inline code stays monochrome via CSS; block gets theme colors from hljs stylesheet
   }
 
   function recreateVditor(pane) {
@@ -1614,9 +1659,12 @@
 
   // ───────── Init ─────────
   async function init() {
+    // Clear legacy IR preference — product is Feishu-style WYSIWYG
+    localStorage.removeItem('md-mode');
+    state.editorMode = 'wysiwyg';
     applyTheme(state.theme);
     applyChromeVisibility();
-    if (el.statusMode) el.statusMode.textContent = state.editorMode.toUpperCase();
+    if (el.statusMode) el.statusMode.textContent = 'WYSIWYG';
 
     setupSidebarResizer();
     setupOutlineHover();
