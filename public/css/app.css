@@ -517,6 +517,10 @@ body:not(.is-electron) .win-controls { display: none !important; }
   gap: 12px;
   color: var(--fg-muted);
 }
+/* display:flex above would override the HTML [hidden] attribute without this */
+.welcome[hidden] {
+  display: none !important;
+}
 .welcome-quiet {
   margin: 0;
   font-size: 15px;
