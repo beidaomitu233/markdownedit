@@ -1,9 +1,10 @@
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
-const fs = require('fs');
 const fsp = require('fs/promises');
+const fs = require('fs');
 const http = require('http');
+const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const chokidar = require('chokidar');
 
@@ -13,7 +14,7 @@ const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
 
 app.use(cors());
-app.use(express.json({ limit: '20mb' }));
+app.use(express.json({ limit: '40mb' }));
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
 /** @type {string|null} */
@@ -22,13 +23,42 @@ let workspaceRoot = null;
 let watcher = null;
 
 const IGNORED = [
-  /(^|[\\/])\../, // dotfiles
+  /(^|[\\/])\../,
   /node_modules/,
   /\.git/,
   /dist/,
   /build/,
   /\.DS_Store/,
 ];
+
+const TEXT_EXTS = new Set([
+  '.md',
+  '.markdown',
+  '.mdx',
+  '.txt',
+  '.json',
+  '.js',
+  '.ts',
+  '.tsx',
+  '.jsx',
+  '.css',
+  '.html',
+  '.yml',
+  '.yaml',
+  '.toml',
+  '.ini',
+  '.sh',
+  '.ps1',
+  '.py',
+  '.go',
+  '.rs',
+  '.java',
+  '.c',
+  '.cpp',
+  '.h',
+  '.xml',
+  '.csv',
+]);
 
 function broadcast(msg) {
   const data = JSON.stringify(msg);
@@ -76,12 +106,7 @@ async function buildTree(dirAbs, depth = 0, maxDepth = 12) {
     const rel = toRel(full);
     if (ent.isDirectory()) {
       const children = await buildTree(full, depth + 1, maxDepth);
-      items.push({
-        name: ent.name,
-        path: rel,
-        type: 'dir',
-        children,
-      });
+      items.push({ name: ent.name, path: rel, type: 'dir', children });
     } else {
       items.push({
         name: ent.name,
@@ -129,6 +154,29 @@ function startWatcher(root) {
   watcher.on('unlinkDir', (p) => notify('unlinkDir', p));
 }
 
+async function walkFiles(dirAbs, acc = []) {
+  let entries;
+  try {
+    entries = await fsp.readdir(dirAbs, { withFileTypes: true });
+  } catch {
+    return acc;
+  }
+  for (const ent of entries) {
+    if (ent.name.startsWith('.')) continue;
+    if (ent.name === 'node_modules') continue;
+    const full = path.join(dirAbs, ent.name);
+    if (ent.isDirectory()) {
+      await walkFiles(full, acc);
+    } else {
+      const ext = path.extname(ent.name).toLowerCase();
+      if (TEXT_EXTS.has(ext) || ext === '') {
+        acc.push(full);
+      }
+    }
+  }
+  return acc;
+}
+
 // ---------- API ----------
 
 app.get('/api/health', (_req, res) => {
@@ -156,11 +204,7 @@ app.post('/api/workspace/open', async (req, res) => {
     workspaceRoot = abs;
     startWatcher(abs);
     const tree = await buildTree(abs);
-    res.json({
-      root: abs,
-      name: path.basename(abs),
-      tree,
-    });
+    res.json({ root: abs, name: path.basename(abs), tree });
     broadcast({ type: 'workspace', root: abs, name: path.basename(abs) });
   } catch (e) {
     res.status(e.status || 500).json({ error: e.message });
@@ -259,7 +303,7 @@ app.post('/api/rename', async (req, res) => {
     }
     const abs = resolveSafe(String(rel));
     const dest = path.join(path.dirname(abs), newName);
-    resolveSafe(dest); // ensure still inside workspace
+    resolveSafe(dest);
     await fsp.rename(abs, dest);
     res.json({ ok: true, path: toRel(dest) });
   } catch (e) {
@@ -267,8 +311,152 @@ app.post('/api/rename', async (req, res) => {
   }
 });
 
+/** Serve workspace files (images for markdown preview) */
+app.get('/api/raw', async (req, res) => {
+  try {
+    const rel = req.query.path;
+    if (!rel) return res.status(400).json({ error: 'path required' });
+    const abs = resolveSafe(String(rel));
+    const stat = await fsp.stat(abs);
+    if (!stat.isFile()) return res.status(400).json({ error: 'Not a file' });
+    res.sendFile(abs);
+  } catch (e) {
+    res.status(e.status || 500).json({ error: e.message });
+  }
+});
+
+/**
+ * Upload image (base64) next to the document under assets/
+ * body: { docPath, name?, data (dataURL or base64), mime? }
+ */
+app.post('/api/upload', async (req, res) => {
+  try {
+    const { docPath, name, data, mime } = req.body || {};
+    if (!data) return res.status(400).json({ error: 'data required' });
+
+    let base64 = data;
+    let ext = '.png';
+    const m = String(data).match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+    if (m) {
+      const type = m[1];
+      base64 = m[2];
+      const map = {
+        'image/png': '.png',
+        'image/jpeg': '.jpg',
+        'image/jpg': '.jpg',
+        'image/gif': '.gif',
+        'image/webp': '.webp',
+        'image/svg+xml': '.svg',
+        'image/bmp': '.bmp',
+      };
+      ext = map[type] || '.png';
+    } else if (mime) {
+      const map = {
+        'image/png': '.png',
+        'image/jpeg': '.jpg',
+        'image/gif': '.gif',
+        'image/webp': '.webp',
+      };
+      ext = map[mime] || '.png';
+    }
+
+    const buf = Buffer.from(base64, 'base64');
+    if (buf.length > 25 * 1024 * 1024) {
+      return res.status(413).json({ error: 'Image too large (max 25MB)' });
+    }
+
+    const hash = crypto.createHash('md5').update(buf).digest('hex').slice(0, 10);
+    const fileName =
+      name && /\.[a-z0-9]+$/i.test(name)
+        ? name.replace(/[^\w.\-()\u4e00-\u9fff]/g, '_')
+        : `paste-${Date.now()}-${hash}${ext}`;
+
+    let assetsDirRel = 'assets';
+    if (docPath) {
+      const docAbs = resolveSafe(String(docPath));
+      const dir = path.dirname(docAbs);
+      assetsDirRel = toRel(path.join(dir, 'assets'));
+    }
+    const assetsAbs = resolveSafe(assetsDirRel);
+    await fsp.mkdir(assetsAbs, { recursive: true });
+    const fileAbs = path.join(assetsAbs, fileName);
+    await fsp.writeFile(fileAbs, buf);
+
+    const rel = toRel(fileAbs);
+    // Prefer relative path from document for portable markdown
+    let mdPath = rel;
+    if (docPath) {
+      const docDir = path.posix.dirname(String(docPath).split(path.sep).join('/'));
+      const relFromDoc = path.posix.relative(docDir === '.' ? '' : docDir, rel);
+      mdPath = relFromDoc.startsWith('.') ? relFromDoc : `./${relFromDoc}`;
+    }
+
+    res.json({
+      ok: true,
+      path: rel,
+      mdPath,
+      url: `/api/raw?path=${encodeURIComponent(rel)}`,
+    });
+  } catch (e) {
+    res.status(e.status || 500).json({ error: e.message });
+  }
+});
+
+/** Global text search across workspace */
+app.get('/api/search', async (req, res) => {
+  try {
+    if (!workspaceRoot) return res.json({ results: [] });
+    const q = String(req.query.q || '').trim();
+    if (!q) return res.json({ results: [] });
+    if (q.length > 200) return res.status(400).json({ error: 'Query too long' });
+
+    const caseSensitive = req.query.case === '1';
+    const maxResults = Math.min(parseInt(req.query.limit, 10) || 200, 500);
+    const files = await walkFiles(workspaceRoot);
+    const results = [];
+    const needle = caseSensitive ? q : q.toLowerCase();
+
+    for (const fileAbs of files) {
+      if (results.length >= maxResults) break;
+      const ext = path.extname(fileAbs).toLowerCase();
+      // Prefer markdown; still allow others but skip huge binaries by size
+      let content;
+      try {
+        const st = await fsp.stat(fileAbs);
+        if (st.size > 2 * 1024 * 1024) continue;
+        content = await fsp.readFile(fileAbs, 'utf8');
+      } catch {
+        continue;
+      }
+      // skip if binary-ish
+      if (content.includes('\u0000')) continue;
+
+      const lines = content.split(/\r?\n/);
+      const rel = toRel(fileAbs);
+      for (let i = 0; i < lines.length; i++) {
+        if (results.length >= maxResults) break;
+        const line = lines[i];
+        const hay = caseSensitive ? line : line.toLowerCase();
+        const idx = hay.indexOf(needle);
+        if (idx === -1) continue;
+        results.push({
+          path: rel,
+          name: path.basename(fileAbs),
+          line: i + 1,
+          column: idx + 1,
+          preview: line.trim().slice(0, 240),
+          ext,
+        });
+      }
+    }
+
+    res.json({ query: q, count: results.length, results });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 app.get('/api/drives', async (_req, res) => {
-  // Windows: list available drive letters; others: common roots
   if (process.platform === 'win32') {
     const drives = [];
     for (let i = 65; i <= 90; i++) {
@@ -288,7 +476,7 @@ app.get('/api/drives', async (_req, res) => {
 
 app.get('/api/browse', async (req, res) => {
   try {
-    let dir = req.query.path ? String(req.query.path) : (process.platform === 'win32' ? 'C:\\' : '/');
+    let dir = req.query.path ? String(req.query.path) : process.platform === 'win32' ? 'C:\\' : '/';
     dir = path.normalize(dir);
     const stat = await fsp.stat(dir);
     if (!stat.isDirectory()) return res.status(400).json({ error: 'Not a directory' });
@@ -297,10 +485,7 @@ app.get('/api/browse', async (req, res) => {
     for (const ent of entries) {
       if (!ent.isDirectory()) continue;
       if (ent.name.startsWith('.')) continue;
-      dirs.push({
-        name: ent.name,
-        path: path.join(dir, ent.name),
-      });
+      dirs.push({ name: ent.name, path: path.join(dir, ent.name) });
     }
     dirs.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
     res.json({
@@ -313,7 +498,6 @@ app.get('/api/browse', async (req, res) => {
   }
 });
 
-// SPA fallback
 app.get('*', (_req, res) => {
   res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
 });
