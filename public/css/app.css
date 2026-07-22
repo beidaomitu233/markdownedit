@@ -345,8 +345,12 @@ body:not(.is-electron) .win-controls { display: none !important; }
   display: none;
 }
 
-/* Outline: same bg as content, no border, no visual frame */
+/*
+ * Outline: same bg as content; top aligns with document title (H1),
+ * not with the file-tree sidebar — offset by pane tabs + doc top padding.
+ */
 .outline-panel {
+  --outline-align-top: calc(var(--pane-tabs-h, 36px) + var(--doc-pad-top, 36px));
   width: 0;
   max-width: 0;
   min-width: 0;
@@ -360,6 +364,9 @@ body:not(.is-electron) .win-controls { display: none !important; }
   flex-shrink: 0;
   user-select: none;
   transition: width 0.18s ease, max-width 0.18s ease, opacity 0.15s ease;
+  /* push outline content down to match H1 top in the writing column */
+  padding-top: 0;
+  box-sizing: border-box;
 }
 
 .outline-panel.is-open {
@@ -368,6 +375,7 @@ body:not(.is-electron) .win-controls { display: none !important; }
   min-width: 160px;
   opacity: 1;
   pointer-events: auto;
+  padding-top: var(--outline-align-top);
 }
 
 /* Pin control: hidden by default, show only when hovering outline */
@@ -375,12 +383,15 @@ body:not(.is-electron) .win-controls { display: none !important; }
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  padding: 8px 8px 0;
+  padding: 0 8px 4px;
   flex-shrink: 0;
   min-height: 28px;
   opacity: 0;
   transition: opacity 0.15s ease;
   pointer-events: none;
+  /* pin sits at the title-aligned band */
+  margin-top: -28px;
+  margin-bottom: 4px;
 }
 .outline-panel.is-open:hover .outline-head {
   opacity: 1;
@@ -613,7 +624,7 @@ body:not(.is-electron) .win-controls { display: none !important; }
 /* Tabs: same surface as content (no foreign strip) */
 .pane-tabs {
   display: flex;
-  height: 36px;
+  height: var(--pane-tabs-h, 36px);
   background: var(--bg);
   border-bottom: 1px solid var(--border-soft);
   overflow-x: auto;
@@ -710,11 +721,11 @@ body:not(.is-electron) .win-controls { display: none !important; }
   overflow: visible !important;
 }
 
-/* Document canvas: ≤65% of content pane, centered */
+/* Document canvas: ≤60% of content pane, centered */
 .vditor-host .vditor-ir pre.vditor-reset,
 .vditor-host .vditor-wysiwyg pre.vditor-reset {
-  max-width: 65% !important;
-  width: 65% !important;
+  max-width: 60% !important;
+  width: 60% !important;
   margin: 0 auto !important;
   padding: 36px 8px 120px !important;
   box-sizing: border-box !important;

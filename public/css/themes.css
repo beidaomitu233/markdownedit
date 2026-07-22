@@ -47,6 +47,8 @@
   --sidebar-width: 240px;
   --outline-width: 220px;
   --titlebar-height: 36px;
+  --pane-tabs-h: 36px;
+  --doc-pad-top: 36px;
   --content-max: 800px;
   --radius: 4px;
   --panel-radius: 16px;
