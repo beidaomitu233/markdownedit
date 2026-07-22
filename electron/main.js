@@ -134,7 +134,7 @@ async function createWindow() {
     minWidth: 900,
     minHeight: 560,
     show: false,
-    backgroundColor: '#363b40',
+    backgroundColor: '#1a212d',
     title: 'Markdown',
     frame: false, // no system title bar — custom min/max/close
     titleBarStyle: 'hidden',

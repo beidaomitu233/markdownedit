@@ -37,7 +37,7 @@ button {
   align-items: center;
   justify-content: space-between;
   flex-shrink: 0;
-  background: var(--bg-sidebar);
+  background: var(--bg-titlebar, var(--bg-sidebar));
   border-bottom: 1px solid var(--border);
   z-index: 40;
   user-select: none;
