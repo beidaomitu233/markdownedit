@@ -23,7 +23,16 @@
         <span class="dirty-dot" id="dirty-dot" hidden>●</span>
       </div>
       <div class="titlebar-actions">
+        <button type="button" class="ghost-btn sm" id="btn-settings" title="设置" aria-haspopup="true">⚙</button>
         <button type="button" class="ghost-btn sm" id="btn-theme" title="浅色 / 深色">◐</button>
+        <div class="settings-pop" id="settings-pop" hidden>
+          <div class="settings-label">内容宽度</div>
+          <div class="settings-width-group" role="radiogroup" aria-label="内容宽度">
+            <button type="button" class="settings-width-btn" data-width="60">60%</button>
+            <button type="button" class="settings-width-btn" data-width="65">65%</button>
+            <button type="button" class="settings-width-btn" data-width="70">70%</button>
+          </div>
+        </div>
         <!-- Window controls: only meaningful in Electron; always rendered, hidden in browser via CSS -->
         <div class="win-controls" id="win-controls" hidden>
           <button type="button" class="win-btn" id="win-min" title="最小化" aria-label="最小化">
