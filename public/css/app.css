@@ -71,6 +71,53 @@ button {
   flex-shrink: 0;
   gap: 2px;
   padding-right: 0;
+  position: relative;
+}
+
+/* Settings popover */
+.settings-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 8px;
+  z-index: 60;
+  min-width: 180px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-soft);
+  box-shadow: var(--shadow);
+  -webkit-app-region: no-drag;
+}
+.settings-pop[hidden] { display: none !important; }
+.settings-label {
+  font-size: 12px;
+  color: var(--fg-muted);
+  margin-bottom: 8px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+.settings-width-group {
+  display: flex;
+  gap: 6px;
+}
+.settings-width-btn {
+  flex: 1;
+  height: 30px;
+  border-radius: 6px;
+  border: 1px solid var(--border-soft);
+  background: var(--bg);
+  color: var(--fg-secondary);
+  font-size: 12.5px;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+.settings-width-btn:hover {
+  color: var(--fg);
+  border-color: var(--fg-accent);
+}
+.settings-width-btn.active {
+  color: #fff;
+  background: var(--fg-accent);
+  border-color: var(--fg-accent);
 }
 
 .doc-title {
@@ -338,7 +385,7 @@ body:not(.is-electron) .win-controls { display: none !important; }
   top: 0;
   bottom: 0;
   width: 18px;
-  z-index: 8;
+  z-index: 12;
   background: transparent;
 }
 .outline-hot-edge.disabled {
@@ -346,36 +393,39 @@ body:not(.is-electron) .win-controls { display: none !important; }
 }
 
 /*
- * Outline: same bg as content; top aligns with document title (H1),
- * not with the file-tree sidebar — offset by pane tabs + doc top padding.
+ * Outline: absolute overlay — does NOT squeeze the writing column.
+ * Top aligns with document title (tabs + doc pad), not the file sidebar.
  */
 .outline-panel {
   --outline-align-top: calc(var(--pane-tabs-h, 36px) + var(--doc-pad-top, 36px));
-  width: 0;
-  max-width: 0;
-  min-width: 0;
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  z-index: 10;
+  width: var(--outline-width, 220px);
+  max-width: min(360px, 40vw);
+  min-width: 160px;
   overflow: hidden;
   opacity: 0;
   pointer-events: none;
-  background: var(--bg);
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  backdrop-filter: blur(10px);
   border: none;
   display: flex;
   flex-direction: column;
-  flex-shrink: 0;
   user-select: none;
-  transition: width 0.18s ease, max-width 0.18s ease, opacity 0.15s ease;
-  /* push outline content down to match H1 top in the writing column */
-  padding-top: 0;
   box-sizing: border-box;
+  padding-top: var(--outline-align-top);
+  /* slide in without affecting layout */
+  transform: translateX(-12px);
+  transition: opacity 0.16s ease, transform 0.16s ease;
 }
 
 .outline-panel.is-open {
-  width: var(--outline-width);
-  max-width: 360px;
-  min-width: 160px;
   opacity: 1;
   pointer-events: auto;
-  padding-top: var(--outline-align-top);
+  transform: translateX(0);
 }
 
 /* Pin control: hidden by default, show only when hovering outline */
@@ -721,11 +771,11 @@ body:not(.is-electron) .win-controls { display: none !important; }
   overflow: visible !important;
 }
 
-/* Document canvas: ≤60% of content pane, centered */
+/* Document canvas: width from setting (60/65/70%), centered */
 .vditor-host .vditor-ir pre.vditor-reset,
 .vditor-host .vditor-wysiwyg pre.vditor-reset {
-  max-width: 60% !important;
-  width: 60% !important;
+  max-width: var(--content-width-pct, 60%) !important;
+  width: var(--content-width-pct, 60%) !important;
   margin: 0 auto !important;
   padding: 36px 8px 120px !important;
   box-sizing: border-box !important;

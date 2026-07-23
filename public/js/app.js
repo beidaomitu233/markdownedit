@@ -14,6 +14,11 @@
     // Feishu-style: always WYSIWYG (no click-to-source markdown)
     editorMode: 'wysiwyg',
     theme: localStorage.getItem('md-theme') || 'dark',
+    // Content width as % of editor pane: 60 | 65 | 70
+    contentWidth: (() => {
+      const w = parseInt(localStorage.getItem('md-content-width') || '60', 10);
+      return [60, 65, 70].includes(w) ? w : 60;
+    })(),
     // File explorer hideable; outline: hover-reveal, pin to keep
     sidebarCollapsed: localStorage.getItem('md-sidebar') === '1',
     outlinePinned: localStorage.getItem('md-outline-pin') === '1',
@@ -125,6 +130,16 @@
   }
 
   // ───────── Theme / mode ─────────
+  function applyContentWidth(pct) {
+    const w = [60, 65, 70].includes(Number(pct)) ? Number(pct) : 60;
+    state.contentWidth = w;
+    localStorage.setItem('md-content-width', String(w));
+    document.documentElement.style.setProperty('--content-width-pct', w + '%');
+    $$('.settings-width-btn').forEach((b) => {
+      b.classList.toggle('active', Number(b.dataset.width) === w);
+    });
+  }
+
   function applyTheme(theme) {
     state.theme = theme;
     el.html.setAttribute('data-theme', theme);
@@ -1763,6 +1778,23 @@
     $('#btn-theme')?.addEventListener('click', () =>
       applyTheme(state.theme === 'dark' ? 'light' : 'dark')
     );
+    const settingsPop = $('#settings-pop');
+    $('#btn-settings')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!settingsPop) return;
+      settingsPop.hidden = !settingsPop.hidden;
+    });
+    $$('.settings-width-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        applyContentWidth(btn.dataset.width);
+      });
+    });
+    document.addEventListener('click', (e) => {
+      if (!settingsPop || settingsPop.hidden) return;
+      if (e.target.closest('#settings-pop') || e.target.closest('#btn-settings')) return;
+      settingsPop.hidden = true;
+    });
     $('#btn-toggle-sidebar')?.addEventListener('click', toggleSidebar);
     $('#btn-save')?.addEventListener('click', () => saveActive());
     $('#btn-open-folder')?.addEventListener('click', openFolderModal);
@@ -1899,6 +1931,7 @@
     // Clear legacy IR preference — product is Feishu-style WYSIWYG
     localStorage.removeItem('md-mode');
     state.editorMode = 'wysiwyg';
+    applyContentWidth(state.contentWidth);
     applyTheme(state.theme);
     applyChromeVisibility();
     if (el.statusMode) el.statusMode.textContent = 'WYSIWYG';
