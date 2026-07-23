@@ -182,12 +182,30 @@ ipcMain.handle('desktop:getAppInfo', () => ({
   isPackaged: app.isPackaged,
 }));
 
+function forceQuitApp() {
+  if (isQuitting) return;
+  isQuitting = true;
+  Promise.race([
+    stopServer().catch(() => {}),
+    new Promise((r) => setTimeout(r, 500)),
+  ]).finally(() => {
+    try {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.destroy();
+      }
+    } catch {
+      /* ignore */
+    }
+    app.exit(0);
+  });
+}
+
 ipcMain.handle('window:minimize', () => {
-  mainWindow?.minimize();
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.minimize();
 });
 
 ipcMain.handle('window:maximize', () => {
-  if (!mainWindow) return false;
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
   if (mainWindow.isMaximized()) {
     mainWindow.unmaximize();
     return false;
@@ -197,10 +215,14 @@ ipcMain.handle('window:maximize', () => {
 });
 
 ipcMain.handle('window:close', () => {
-  mainWindow?.close();
+  // Must not rely on window.close() + async before-quit (can hang on open WS/HTTP)
+  forceQuitApp();
+  return true;
 });
 
-ipcMain.handle('window:isMaximized', () => !!mainWindow?.isMaximized());
+ipcMain.handle('window:isMaximized', () =>
+  !!(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMaximized())
+);
 
 app.whenReady().then(async () => {
   createMenu();
@@ -220,17 +242,14 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
+  if (process.platform !== 'darwin') {
+    forceQuitApp();
+  }
 });
 
-app.on('before-quit', async (e) => {
+app.on('before-quit', (e) => {
   if (isQuitting) return;
-  isQuitting = true;
+  // Prevent default async hang; we own the quit path
   e.preventDefault();
-  try {
-    await stopServer();
-  } catch {
-    /* ignore */
-  }
-  app.exit(0);
+  forceQuitApp();
 });

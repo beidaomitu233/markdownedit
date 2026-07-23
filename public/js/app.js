@@ -1722,12 +1722,35 @@
       maxBtn.title = maximized ? '还原' : '最大化';
     };
 
-    $('#win-min')?.addEventListener('click', () => window.desktop.minimize());
-    $('#win-max')?.addEventListener('click', async () => {
-      const maximized = await window.desktop.maximize();
-      setMaxIcon(maximized);
+    const bindWin = (id, fn) => {
+      const node = $(id);
+      if (!node) return;
+      // mousedown: more reliable under frameless -webkit-app-region
+      const run = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        try {
+          fn();
+        } catch (err) {
+          console.error(err);
+        }
+      };
+      node.addEventListener('mousedown', run);
+      node.addEventListener('click', run);
+    };
+
+    bindWin('#win-min', () => window.desktop.minimize());
+    bindWin('#win-max', async () => {
+      try {
+        const maximized = await window.desktop.maximize();
+        setMaxIcon(maximized);
+      } catch (err) {
+        console.error(err);
+      }
     });
-    $('#win-close')?.addEventListener('click', () => window.desktop.close());
+    bindWin('#win-close', () => {
+      window.desktop.close();
+    });
 
     window.desktop.isMaximized?.().then(setMaxIcon).catch(() => {});
     window.desktop.onMaximizeChanged?.(setMaxIcon);

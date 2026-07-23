@@ -59,9 +59,13 @@ button {
 
 .titlebar-drag button,
 .titlebar-actions button,
-.win-controls {
-  -webkit-app-region: no-drag;
-  app-region: no-drag;
+.titlebar-actions,
+.win-controls,
+.win-controls *,
+.win-btn {
+  /* Electron: no-drag is NOT inherited — set on buttons explicitly or clicks fail */
+  -webkit-app-region: no-drag !important;
+  app-region: no-drag !important;
 }
 
 .titlebar-actions {

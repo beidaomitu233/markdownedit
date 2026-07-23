@@ -543,16 +543,58 @@ function startServer(options = {}) {
 
 function stopServer() {
   return new Promise((resolve) => {
-    if (watcher) {
-      watcher.close().catch(() => {});
-      watcher = null;
-    }
-    if (!server.listening) {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
       resolve();
+    };
+
+    try {
+      if (watcher) {
+        watcher.close().catch(() => {});
+        watcher = null;
+      }
+    } catch {
+      /* ignore */
+    }
+
+    try {
+      for (const client of wss.clients) {
+        try {
+          client.terminate();
+        } catch {
+          /* ignore */
+        }
+      }
+      wss.close(() => {});
+    } catch {
+      /* ignore */
+    }
+
+    if (!server.listening) {
+      done();
       return;
     }
-    wss.clients.forEach((c) => c.close());
-    server.close(() => resolve());
+
+    // Node 18.2+: drop keep-alive sockets so close() does not hang
+    try {
+      if (typeof server.closeAllConnections === 'function') {
+        server.closeAllConnections();
+      }
+    } catch {
+      /* ignore */
+    }
+
+    try {
+      server.close(() => done());
+    } catch {
+      done();
+      return;
+    }
+
+    // Hard cap — never block app quit on lingering sockets
+    setTimeout(done, 400);
   });
 }
 
