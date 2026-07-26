@@ -29,10 +29,49 @@ const wss = new WebSocketServer({
   },
 });
 
+/**
+ * Vditor injects its icon sprite as an INLINE <script> (addScriptSync), so a
+ * bare script-src 'self' breaks its toolbar/popover icons. Allow exactly that
+ * one file by hash — computed from the shipped asset at boot, so it can never
+ * drift out of sync when the dependency is upgraded.
+ */
+const VDITOR_ICON_FILE = path.join(
+  __dirname,
+  '..',
+  'node_modules',
+  'vditor',
+  'dist',
+  'js',
+  'icons',
+  'material.js'
+);
+const scriptHashes = [];
+try {
+  const buf = fs.readFileSync(VDITOR_ICON_FILE);
+  scriptHashes.push(`'sha256-${crypto.createHash('sha256').update(buf).digest('base64')}'`);
+} catch {
+  /* asset missing — CSP just stays stricter */
+}
+
+const CSP = [
+  "default-src 'self'",
+  `script-src 'self' ${scriptHashes.join(' ')}`.trim(),
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: https: http:",
+  "media-src 'self' data: blob: https: http:",
+  'frame-src https: http:',
+  "font-src 'self' data:",
+  "connect-src 'self' ws://127.0.0.1:* ws://localhost:*",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+].join('; ');
+
 app.use((req, res, next) => {
   if (!LOOPBACK_HOST_RE.test(req.headers.host || '')) {
     return res.status(403).json({ error: 'Forbidden host' });
   }
+  res.setHeader('Content-Security-Policy', CSP);
   next();
 });
 app.use('/api', (req, res, next) => {
@@ -638,7 +677,11 @@ function stopServer() {
   });
 }
 
-module.exports = { startServer, stopServer, app, server };
+function getWorkspaceRoot() {
+  return workspaceRoot;
+}
+
+module.exports = { startServer, stopServer, getWorkspaceRoot, app, server };
 
 if (require.main === module) {
   startServer().catch((err) => {

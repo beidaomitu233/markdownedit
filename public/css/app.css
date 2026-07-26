@@ -1288,3 +1288,22 @@ body:not(.is-electron) .win-controls { display: none !important; }
   color: var(--fg-secondary);
   cursor: pointer;
 }
+
+/* ───────── Blocking notice (missing/stale API token) ───────── */
+.token-banner {
+  position: fixed;
+  left: 50%;
+  top: 12px;
+  transform: translateX(-50%);
+  z-index: 4000;
+  max-width: min(680px, 92vw);
+  padding: 10px 16px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  color: var(--fg);
+  border: 1px solid var(--border-soft);
+  border-left: 3px solid var(--danger);
+  box-shadow: var(--shadow);
+  font-size: 13px;
+  line-height: 1.5;
+}

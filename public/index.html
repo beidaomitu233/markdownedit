@@ -2,10 +2,11 @@
 <html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
-  <meta
-    http-equiv="Content-Security-Policy"
-    content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; object-src 'none'; base-uri 'none'"
-  />
+  <!--
+    CSP is sent as a response header by server/index.js (it needs a hash of the
+    vditor icon asset, computed at boot). A meta CSP here would intersect with
+    it and block that hash, so there deliberately isn't one.
+  -->
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Markdown</title>
   <link rel="stylesheet" href="/vendor/vditor/dist/index.css" />
@@ -177,6 +178,14 @@
   <button type="button" id="toggle-files" hidden></button>
   <button type="button" id="toggle-outline-block" hidden></button>
 
+  <!--
+    Vditor loads its icon sprite with addScriptSync(), which injects the file
+    contents as an INLINE <script> — blocked by our CSP. It skips that entirely
+    when an element with this id already exists, so we load the same file as a
+    normal external script. Must sit inside <body>: the sprite is inserted via
+    document.body.insertAdjacentHTML.
+  -->
+  <script id="vditorIconScript" src="/vendor/vditor/dist/js/icons/material.js"></script>
   <script src="/vendor/vditor/dist/index.min.js"></script>
   <script src="/js/app.js"></script>
 </body>

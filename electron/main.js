@@ -1,7 +1,7 @@
 const { app, BrowserWindow, dialog, shell, Menu, ipcMain } = require('electron');
 const path = require('path');
 
-const { startServer, stopServer } = require('../server/index.js');
+const { startServer, stopServer, getWorkspaceRoot } = require('../server/index.js');
 
 /** @type {BrowserWindow|null} */
 let mainWindow = null;
@@ -157,9 +157,17 @@ async function createWindow() {
     return { action: 'deny' };
   });
 
-  // In-page links must never navigate the app shell away; open externally instead
+  // In-page links must never navigate the app shell away; open externally
+  // instead. Compare parsed origins — a startsWith() check is defeated by
+  // http://127.0.0.1:PORT@evil.com/ and by port-prefix confusion.
   mainWindow.webContents.on('will-navigate', (e, url) => {
-    if (serverInfo && url.startsWith(serverInfo.url)) return;
+    let sameOrigin = false;
+    try {
+      sameOrigin = !!serverInfo && new URL(url).origin === new URL(serverInfo.url).origin;
+    } catch {
+      sameOrigin = false;
+    }
+    if (sameOrigin) return;
     e.preventDefault();
     if (/^https?:/i.test(url)) shell.openExternal(url);
   });
@@ -214,24 +222,43 @@ function forceQuitApp() {
   });
 }
 
+// Monotonic id for quit round-trips. A reply from a timed-out round must never
+// be consumed by a later one (it could force-quit mid-write).
+let quitGen = 0;
+
+/**
+ * One request/reply exchange with the renderer, correlated by generation.
+ * Resolves to null if no matching reply arrives in time.
+ */
+function askRenderer(requestChannel, replyChannel, timeoutMs) {
+  if (!mainWindow || mainWindow.isDestroyed()) return Promise.resolve(null);
+  const gen = ++quitGen;
+  return new Promise((resolve) => {
+    const onReply = (_event, replyGen, payload) => {
+      if (replyGen !== gen) return; // stale round — ignore, keep waiting
+      clearTimeout(timer);
+      ipcMain.removeListener(replyChannel, onReply);
+      resolve(payload);
+    };
+    const timer = setTimeout(() => {
+      ipcMain.removeListener(replyChannel, onReply);
+      resolve(null);
+    }, timeoutMs);
+    ipcMain.on(replyChannel, onReply);
+    mainWindow.webContents.send(requestChannel, gen);
+  });
+}
+
 /**
  * Ask the renderer which docs are dirty.
- * Resolves to a path array, or null if the renderer is unresponsive.
+ * Resolves to a path array, or null if the renderer did not answer in time.
+ * The renderer serialises every open editor to markdown to answer this, which
+ * on a large document is genuinely slow — hence the generous timeout.
  */
-function queryDirtyDocs() {
-  if (!mainWindow || mainWindow.isDestroyed()) return Promise.resolve([]);
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      ipcMain.removeListener('desktop:dirty-state', onState);
-      resolve(null);
-    }, 1200);
-    const onState = (_event, list) => {
-      clearTimeout(timer);
-      resolve(Array.isArray(list) ? list : []);
-    };
-    ipcMain.once('desktop:dirty-state', onState);
-    mainWindow.webContents.send('desktop:query-dirty');
-  });
+async function queryDirtyDocs() {
+  const list = await askRenderer('desktop:query-dirty', 'desktop:dirty-state', 5000);
+  if (list === null) return null;
+  return Array.isArray(list) ? list : [];
 }
 
 let closing = false;
@@ -246,7 +273,23 @@ async function requestQuit() {
   closing = true;
   try {
     const dirty = await queryDirtyDocs();
-    if (dirty === null || dirty.length === 0) {
+    if (dirty === null) {
+      // Unresponsive renderer: quitting silently here could discard unsaved
+      // work, so make it the user's call rather than guessing.
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        title: '无响应',
+        message: '无法确认是否有未保存的更改',
+        detail: '编辑器没有及时响应。仍要退出吗？未保存内容可能丢失。',
+        buttons: ['仍要退出', '取消'],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+      });
+      if (response === 0) forceQuitApp();
+      return;
+    }
+    if (dirty.length === 0) {
       forceQuitApp();
       return;
     }
@@ -262,28 +305,20 @@ async function requestQuit() {
     });
     if (response === 2) return;
     if (response === 1) {
+      // User chose to discard: drop the crash drafts too, otherwise the next
+      // open would offer to restore exactly what they just discarded.
+      await askRenderer('desktop:discard-drafts', 'desktop:discard-drafts-done', 1500);
       forceQuitApp();
       return;
     }
-    const saved = await new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        ipcMain.removeListener('desktop:save-all-done', onDone);
-        resolve(false);
-      }, 8000);
-      const onDone = (_event, result) => {
-        clearTimeout(timer);
-        resolve(!!(result && result.ok));
-      };
-      ipcMain.once('desktop:save-all-done', onDone);
-      mainWindow.webContents.send('desktop:save-all');
-    });
-    if (saved) {
+    const result = await askRenderer('desktop:save-all', 'desktop:save-all-done', 15000);
+    if (result && result.ok) {
       forceQuitApp();
     } else {
       await dialog.showMessageBox(mainWindow, {
         type: 'error',
         title: '保存失败',
-        message: '部分文件保存失败，已取消退出',
+        message: result === null ? '保存超时，已取消退出' : '部分文件保存失败，已取消退出',
         detail: '请在编辑器中手动保存后再退出（未保存内容已写入本地草稿）。',
         buttons: ['知道了'],
         noLink: true,
@@ -298,7 +333,16 @@ ipcMain.handle('desktop:trash', async (_event, absPath) => {
   if (typeof absPath !== 'string' || !path.isAbsolute(absPath)) {
     throw new Error('absolute path required');
   }
-  await shell.trashItem(path.normalize(absPath));
+  const target = path.normalize(absPath);
+  // Only ever bin things inside the open workspace, whatever the renderer asks
+  const root = getWorkspaceRoot();
+  if (!root) throw new Error('no workspace open');
+  const normRoot = path.normalize(root);
+  const rel = path.relative(normRoot, target);
+  if (target === normRoot || !rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error('path outside workspace');
+  }
+  await shell.trashItem(target);
   return true;
 });
 
@@ -354,4 +398,10 @@ app.on('before-quit', (e) => {
   // Prevent default async hang; route through the unsaved-changes check
   e.preventDefault();
   requestQuit();
+});
+
+// OS shutdown / logoff: blocking with a dialog gets the process killed anyway
+// ("app is preventing shutdown"). Exit immediately instead.
+app.on('session-end', () => {
+  forceQuitApp();
 });

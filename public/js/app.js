@@ -30,8 +30,6 @@
     searchTimer: null,
     outlineTimer: null,
     autosave: localStorage.getItem('md-autosave') === '1',
-    autosaveTimer: null,
-    draftTimer: null,
   };
 
   let paneSeq = 0;
@@ -98,9 +96,30 @@
     }
   })();
 
-  function rawUrl(relPath) {
-    return `/api/raw?path=${encodeURIComponent(relPath)}&token=${encodeURIComponent(API_TOKEN)}`;
+  /**
+   * encodeURIComponent leaves !'()* unescaped, which breaks any downstream
+   * parsing of the URL (and markdown link syntax). Escape them too so a raw
+   * URL only ever contains [A-Za-z0-9%._~-].
+   */
+  function encPath(p) {
+    return encodeURIComponent(p).replace(
+      /[!'()*]/g,
+      (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase()
+    );
   }
+
+  function rawUrl(relPath) {
+    return `/api/raw?path=${encPath(relPath)}&token=${encodeURIComponent(API_TOKEN)}`;
+  }
+
+  // Matches only URLs this session generated: the exact token acts as the
+  // discriminator, so literal `/api/raw?path=…` text inside a document
+  // (code samples, docs about this app) is never rewritten.
+  const RAW_URL_RE = new RegExp(
+    '(?:https?://[^/\\s"\'()<>]+)?/api/raw\\?path=([A-Za-z0-9%._~-]+)&token=' +
+      String(API_TOKEN).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+    'g'
+  );
 
   async function api(url, options = {}) {
     const res = await fetch(url, {
@@ -150,6 +169,9 @@
 
   function writeDraft(doc) {
     if (!doc || !isDirty(doc)) return;
+    // Identity guard: a pending debounce may fire after the doc was closed or
+    // deleted (its draft already cleared) — never resurrect it.
+    if (state.docs.get(doc.path) !== doc) return;
     if ((doc.content || '').length > 2 * 1024 * 1024) return;
     try {
       localStorage.setItem(
@@ -186,25 +208,23 @@
   function denormalizeAssetUrls(docPath, md) {
     if (!md || md.indexOf('/api/raw?') === -1) return md;
     const docDir = docPath && docPath.includes('/') ? docPath.slice(0, docPath.lastIndexOf('/')) : '';
-    return md.replace(
-      /(?:https?:\/\/[^/\s"'()<>]+)?\/api\/raw\?path=([^"'()<>\s&]+)(?:&[^"'()<>\s]*)?/g,
-      (match, enc) => {
-        let rel;
-        try {
-          rel = decodeURIComponent(enc);
-        } catch {
-          return match;
-        }
-        const from = docDir ? docDir.split('/') : [];
-        const to = rel.split('/');
-        while (from.length && to.length && from[0] === to[0]) {
-          from.shift();
-          to.shift();
-        }
-        const out = [...from.map(() => '..'), ...to].join('/');
-        return out.startsWith('.') ? out : `./${out}`;
+    RAW_URL_RE.lastIndex = 0;
+    return md.replace(RAW_URL_RE, (match, enc) => {
+      let rel;
+      try {
+        rel = decodeURIComponent(enc);
+      } catch {
+        return match;
       }
-    );
+      const from = docDir ? docDir.split('/') : [];
+      const to = rel.split('/');
+      while (from.length && to.length && from[0] === to[0]) {
+        from.shift();
+        to.shift();
+      }
+      const out = [...from.map(() => '..'), ...to].join('/');
+      return out.startsWith('.') ? out : `./${out}`;
+    });
   }
 
   /** Single safe path for reading editor content back into the doc buffer */
@@ -306,10 +326,15 @@
   }
 
   // ───────── WebSocket ─────────
+  let wsRetries = 0;
   function connectWs() {
+    if (!API_TOKEN) return; // handshake would be rejected — see showTokenBanner
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(`${proto}://${location.host}/?token=${encodeURIComponent(API_TOKEN)}`);
     state.ws = ws;
+    ws.onopen = () => {
+      wsRetries = 0;
+    };
     ws.onmessage = (ev) => {
       let msg;
       try {
@@ -319,7 +344,30 @@
       }
       if (msg.type === 'fs') onFsEvent(msg);
     };
-    ws.onclose = () => setTimeout(connectWs, 1500);
+    ws.onclose = () => {
+      // Back off instead of hammering forever: after a server restart the
+      // token is stale and every handshake is rejected.
+      wsRetries += 1;
+      if (wsRetries > 6) {
+        showTokenBanner(
+          '与本地服务的连接已断开（可能是服务已重启）。请重新打开控制台打印的带 ?token= 的地址。'
+        );
+        return;
+      }
+      setTimeout(connectWs, Math.min(1500 * wsRetries, 10000));
+    };
+  }
+
+  /** Persistent, non-dismissable notice for states the user must act on */
+  function showTokenBanner(text) {
+    let bar = document.getElementById('token-banner');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'token-banner';
+      bar.className = 'token-banner';
+      document.body.appendChild(bar);
+    }
+    bar.textContent = text;
   }
 
   let fsTimer = null;
@@ -331,17 +379,22 @@
         await refreshTree();
         if (msg.event === 'change' && state.docs.has(msg.path)) {
           const doc = state.docs.get(msg.path);
+          const file = await api(`/api/file?path=${encodeURIComponent(msg.path)}`);
+          // Our own write can arrive after suppressFs has expired (AV scan,
+          // slow disk). Compare content rather than trusting the timer, so we
+          // neither reload over the cursor nor cry "externally modified".
+          if (file.content === doc.savedContent) {
+            doc.mtime = file.mtime;
+            return;
+          }
           if (!isDirty(doc)) {
-            const file = await api(`/api/file?path=${encodeURIComponent(msg.path)}`);
             doc.content = file.content;
             doc.savedContent = file.content;
             doc.mtime = file.mtime;
             doc.externalNotice = false;
+            clearDraft(doc.path);
             for (const pane of state.panes) {
-              if (pane.activePath === msg.path) {
-                if (pane.vditor) pane.vditor.setValue(file.content);
-                else if (pane.plainEl) pane.plainEl.value = file.content;
-              }
+              if (pane.activePath === msg.path) setPaneContent(pane, file.content);
             }
             renderAllTabs();
             updateStatus();
@@ -640,6 +693,7 @@
       const i = state.panes.findIndex((p) => p.id === fromPaneId);
       if (i >= 0) {
         const gone = state.panes[i];
+        releasePaneOwnership(gone.id);
         destroyPaneEditor(gone);
         state.panes.splice(i, 1);
       }
@@ -746,6 +800,7 @@
     const pane = state.panes[idx];
     // flush
     flushPane(pane);
+    releasePaneOwnership(pane.id);
     destroyPaneEditor(pane);
     state.panes.splice(idx, 1);
     if (state.activePaneId === paneId) {
@@ -784,6 +839,7 @@
     $$('.pane', el.panes).forEach((node) => {
       node.classList.toggle('active', node.dataset.paneId === paneId);
     });
+    syncPaneToDoc(getPane(paneId));
     updateOutline();
     updateStatus();
     renderTree();
@@ -970,8 +1026,15 @@
     if (!pane.activePath) return;
     const doc = state.docs.get(pane.activePath);
     if (!doc) return;
+    // Another pane holds the authoritative view of this doc — flushing this
+    // one would roll its edits back (bulk flush loops iterate every pane).
+    if (doc.editedInPaneId && doc.editedInPaneId !== pane.id) return;
     const md = markdownFromPane(pane);
     if (typeof md === 'string') doc.content = md;
+  }
+
+  function flushAllPanes() {
+    for (const pane of state.panes) flushPane(pane);
   }
 
   async function openFile(relPath, { paneId, side } = {}) {
@@ -1048,6 +1111,11 @@
     // if no pane references this doc, drop buffer (unless dirty and user cancelled already handled)
     const stillOpen = state.panes.some((p) => p.tabs.includes(path));
     if (!stillOpen) {
+      const closed = state.docs.get(path);
+      if (closed) {
+        clearTimeout(closed.draftTimer);
+        clearTimeout(closed.autosaveTimer);
+      }
       state.docs.delete(path);
       // user consciously closed (and confirmed discarding if dirty) — draft must not resurrect
       clearDraft(path);
@@ -1086,6 +1154,15 @@
       .replace(/^<|>$/g, '')
       .replace(/^["']|["']$/g, '');
     if (!rel || /^(https?:|data:|\/api\/|blob:)/i.test(rel)) return null;
+    // Markdown link destinations are URL-encoded by convention ("a%20b.png").
+    // The filesystem wants the decoded name, so undo it before resolving.
+    if (rel.includes('%')) {
+      try {
+        rel = decodeURIComponent(rel);
+      } catch {
+        /* malformed escape — use as-is */
+      }
+    }
     if (rel.startsWith('./')) rel = rel.slice(2);
     const docDir = docPath && docPath.includes('/') ? docPath.slice(0, docPath.lastIndexOf('/')) : '';
     const joined = docDir ? `${docDir}/${rel}` : rel;
@@ -1165,6 +1242,10 @@
       // Lazy-loaded engine assets (lute, hljs, …) must come from the local
       // server, never a CDN — the app has to work fully offline.
       cdn: '/vendor/vditor',
+      // vditor's built-in fullscreen image preview closes itself via inline
+      // onclick handlers, which the page CSP blocks — the overlay would trap
+      // the user with body scrolling locked. Keep it off.
+      image: { isPreview: false },
       theme: state.theme === 'dark' ? 'dark' : 'classic',
       icon: 'material',
       lang: 'zh_CN',
@@ -1331,21 +1412,71 @@
 
   /** Shared dirty pipeline: UI refresh + crash draft + optional autosave */
   function markDocChanged(pane, doc) {
+    // The pane that produced this edit owns the buffer; other panes showing the
+    // same doc hold a stale view and must not flush over it.
+    doc.editedInPaneId = pane.id;
     el.btnSave.disabled = !isDirty(doc);
     renderPaneTabs(pane);
     renderTree();
     updateStatus();
-    clearTimeout(state.draftTimer);
-    state.draftTimer = setTimeout(() => writeDraft(doc), 800);
-    if (state.autosave) {
-      clearTimeout(state.autosaveTimer);
-      state.autosaveTimer = setTimeout(() => {
+
+    // Timers live on the doc, not globally — editing doc B must not cancel
+    // doc A's pending draft write / autosave.
+    clearTimeout(doc.draftTimer);
+    if (isDirty(doc)) {
+      doc.draftTimer = setTimeout(() => writeDraft(doc), 800);
+    } else {
+      // undo back to the saved state — a stale draft would trigger a bogus
+      // "unsaved draft found" prompt on next open
+      clearDraft(doc.path);
+      doc.autosavePaused = false;
+    }
+
+    if (state.autosave && !doc.autosavePaused) {
+      clearTimeout(doc.autosaveTimer);
+      doc.autosaveTimer = setTimeout(() => {
         const d = state.docs.get(doc.path);
-        if (d && isDirty(d)) saveDoc(d, { silent: true });
+        if (d === doc && isDirty(d)) saveDoc(d, { silent: true });
       }, 1500);
     }
+
     clearTimeout(state.outlineTimer);
     state.outlineTimer = setTimeout(updateOutline, 200);
+  }
+
+  /** Load content into whichever editor kind the pane is running */
+  function setPaneContent(pane, content) {
+    if (pane.plainEl) pane.plainEl.value = content;
+    else if (pane.vditor) pane.vditor.setValue(content);
+    else return false;
+    return true;
+  }
+
+  /**
+   * When one doc is open in several panes each pane has its own editor with no
+   * cross-sync. Before a pane becomes authoritative again, refresh it from the
+   * shared buffer so it cannot flush stale text over newer edits.
+   */
+  function syncPaneToDoc(pane) {
+    if (!pane || !pane.activePath) return;
+    const doc = state.docs.get(pane.activePath);
+    if (!doc || !doc.editedInPaneId || doc.editedInPaneId === pane.id) return;
+    // No editor mounted yet (mid-remount): taking ownership here would let a
+    // later flush of this empty pane wipe the buffer.
+    if (!pane.vditor && !pane.plainEl) return;
+    const shared = state.panes.filter((p) => p.activePath === pane.activePath).length > 1;
+    if (shared) {
+      const cur = markdownFromPane(pane);
+      if (typeof cur === 'string' && cur !== doc.content) setPaneContent(pane, doc.content);
+    }
+    doc.editedInPaneId = pane.id;
+  }
+
+  /** Drop ownership held by a pane that is going away */
+  function releasePaneOwnership(paneId) {
+    for (const doc of state.docs.values()) {
+      if (doc.editedInPaneId === paneId) doc.editedInPaneId = null;
+    }
   }
 
   async function handleImageUpload(pane, files) {
@@ -1390,22 +1521,27 @@
    * Save one doc. Sends baseMtime so the server can 409 when the file changed
    * on disk since we loaded it (external edit) instead of silently clobbering.
    */
-  async function saveDoc(doc, { silent = false, force = false } = {}) {
+  async function saveDoc(doc, { silent = false, force = false, quitting = false } = {}) {
     if (!doc || !isDirty(doc)) return true;
     state.suppressFs = true;
+    // Snapshot what we actually send: edits made while the request is in
+    // flight must stay dirty rather than being marked saved.
+    const sent = doc.content;
     try {
       const res = await api('/api/file', {
         method: 'PUT',
         body: JSON.stringify({
           path: doc.path,
-          content: doc.content,
+          content: sent,
           baseMtime: force ? null : doc.mtime,
         }),
       });
-      doc.savedContent = doc.content;
+      doc.savedContent = sent;
       doc.mtime = res.mtime;
       doc.externalNotice = false;
-      clearDraft(doc.path);
+      doc.autosavePaused = false;
+      if (!isDirty(doc)) clearDraft(doc.path);
+      else writeDraft(doc);
       const active = getActiveDoc();
       el.btnSave.disabled = !active || !isDirty(active);
       renderAllTabs();
@@ -1415,9 +1551,19 @@
     } catch (e) {
       if (e && e.status === 409) {
         if (silent) {
-          showToast(`「${doc.name}」磁盘版本已变化，自动保存暂停，请手动保存`, 'warn');
+          // Actually pause: otherwise every keystroke reschedules a PUT that
+          // is guaranteed to 409 and stacks another toast.
+          if (!doc.autosavePaused) {
+            doc.autosavePaused = true;
+            showToast(
+              `「${doc.name}」磁盘版本已变化，已暂停自动保存，请手动保存以处理冲突`,
+              'warn',
+              5000
+            );
+          }
           return false;
         }
+        if (quitting) return false;
         const overwrite = confirm(
           `「${doc.name}」在磁盘上已被其他程序修改。\n\n` +
             '确定 = 用当前编辑器内容覆盖磁盘版本\n' +
@@ -1674,6 +1820,13 @@
     if (!newName || newName === node.name) return;
     state.suppressFs = true;
     try {
+      // Flush BEFORE the rename: rendered <img> srcs are absolute /api/raw URLs
+      // and denormalizeAssetUrls relativises them against the doc's directory.
+      // Once activePath points at the new directory those URLs would be
+      // rewritten as ../oldDir/img.png — dead links. Flushing first captures
+      // them correctly, and the editors are rebuilt afterwards.
+      flushAllPanes();
+
       const res = await api('/api/rename', {
         method: 'POST',
         body: JSON.stringify({ path: node.path, newName }),
@@ -1694,14 +1847,20 @@
           doc.path = np;
           doc.name = np.includes('/') ? np.slice(np.lastIndexOf('/') + 1) : np;
           state.docs.set(np, doc);
-          const draft = readDraft(key);
-          if (draft) {
-            clearDraft(key);
-            try {
-              localStorage.setItem(draftKey(np), JSON.stringify(draft));
-            } catch {
-              /* ignore */
-            }
+        }
+        // Drafts are keyed by path too, and the ones that matter most belong to
+        // files that are NOT open (crash leftovers) — migrate by key prefix.
+        const prefix = `md-draft:${state.workspace || ''}:`;
+        for (const storeKey of Object.keys(localStorage)) {
+          if (!storeKey.startsWith(prefix)) continue;
+          const np = moved(storeKey.slice(prefix.length));
+          if (!np) continue;
+          const value = localStorage.getItem(storeKey);
+          try {
+            localStorage.removeItem(storeKey);
+            localStorage.setItem(prefix + np, value);
+          } catch {
+            /* ignore */
           }
         }
         for (const pane of state.panes) {
@@ -1716,7 +1875,17 @@
           }
         }
       };
+      const affected = state.panes.filter(
+        (p) =>
+          p.activePath &&
+          (p.activePath === node.path || p.activePath.startsWith(node.path + '/'))
+      );
       remap(node.path, res.path);
+      // Rebuild editors for moved docs so image srcs resolve against the new dir
+      for (const pane of affected) {
+        const doc = state.docs.get(pane.activePath);
+        if (doc) initVditor(pane, doc.content);
+      }
       await refreshTree();
       renderAllTabs();
       updateStatus();
@@ -1760,6 +1929,11 @@
         );
         for (const p of victims) {
           pane.tabs = pane.tabs.filter((t) => t !== p);
+          const gone = state.docs.get(p);
+          if (gone) {
+            clearTimeout(gone.draftTimer);
+            clearTimeout(gone.autosaveTimer);
+          }
           state.docs.delete(p);
           clearDraft(p);
         }
@@ -2188,11 +2362,12 @@
     });
 
     window.addEventListener('beforeunload', (e) => {
-      for (const pane of state.panes) flushPane(pane);
+      flushAllPanes();
       let hasDirty = false;
       for (const doc of state.docs.values()) {
         if (isDirty(doc)) {
           hasDirty = true;
+          clearTimeout(doc.draftTimer);
           writeDraft(doc);
         }
       }
@@ -2219,6 +2394,17 @@
     setupOutlineHover();
     setupWindowControls();
     bindEvents();
+
+    if (!API_TOKEN) {
+      // Every /api call would 403. Say so instead of showing an empty shell.
+      showTokenBanner(
+        '缺少访问令牌：请使用启动时控制台打印的带 ?token=… 的地址打开本页面。'
+      );
+      el.welcome.hidden = false;
+      el.panes.hidden = true;
+      return;
+    }
+
     connectWs();
 
     if (isDesktopApp()) {
@@ -2232,32 +2418,53 @@
       }
       // Main-process quit flow: report dirty docs, save-all on request
       if (typeof window.desktop.onQueryDirty === 'function') {
-        window.desktop.onQueryDirty(() => {
+        window.desktop.onQueryDirty((gen) => {
           try {
-            for (const pane of state.panes) flushPane(pane);
+            flushAllPanes();
             const dirty = [...state.docs.values()].filter(isDirty);
-            for (const d of dirty) writeDraft(d);
-            window.desktop.sendDirtyState(dirty.map((d) => d.path));
+            // Write drafts synchronously — bypass the 800ms debounce, the app
+            // may be seconds from exit.
+            for (const d of dirty) {
+              clearTimeout(d.draftTimer);
+              writeDraft(d);
+            }
+            window.desktop.sendDirtyState(gen, dirty.map((d) => d.path));
           } catch {
-            window.desktop.sendDirtyState([]);
+            window.desktop.sendDirtyState(gen, []);
           }
         });
       }
       if (typeof window.desktop.onSaveAll === 'function') {
-        window.desktop.onSaveAll(async () => {
+        window.desktop.onSaveAll(async (gen) => {
           try {
-            for (const pane of state.panes) flushPane(pane);
-            let ok = true;
+            flushAllPanes();
             for (const doc of [...state.docs.values()]) {
-              if (isDirty(doc)) {
-                const saved = await saveDoc(doc, { silent: true });
-                if (!saved) ok = false;
-              }
+              if (isDirty(doc)) await saveDoc(doc, { silent: true, quitting: true });
             }
-            window.desktop.sendSaveAllDone({ ok });
+            // Re-check rather than trusting per-call results: anything still
+            // dirty (including edits made while the loop ran) must block quit.
+            flushAllPanes();
+            const ok = ![...state.docs.values()].some(isDirty);
+            window.desktop.sendSaveAllDone(gen, { ok });
           } catch (err) {
-            window.desktop.sendSaveAllDone({ ok: false, error: String((err && err.message) || err) });
+            window.desktop.sendSaveAllDone(gen, {
+              ok: false,
+              error: String((err && err.message) || err),
+            });
           }
+        });
+      }
+      if (typeof window.desktop.onDiscardDrafts === 'function') {
+        window.desktop.onDiscardDrafts((gen) => {
+          try {
+            for (const doc of state.docs.values()) {
+              clearTimeout(doc.draftTimer);
+              clearDraft(doc.path);
+            }
+          } catch {
+            /* ignore */
+          }
+          window.desktop.sendDiscardDraftsDone(gen);
         });
       }
     }

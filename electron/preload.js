@@ -5,20 +5,29 @@ contextBridge.exposeInMainWorld('desktop', {
   pickFolder: () => ipcRenderer.invoke('desktop:pickFolder'),
   getAppInfo: () => ipcRenderer.invoke('desktop:getAppInfo'),
   trashItem: (absPath) => ipcRenderer.invoke('desktop:trash', absPath),
+  // Quit handshakes carry a generation id so a late reply from a timed-out
+  // round is never mistaken for the answer to the current one.
   onQueryDirty: (callback) => {
     if (typeof callback !== 'function') return () => {};
-    const handler = () => callback();
+    const handler = (_event, gen) => callback(gen);
     ipcRenderer.on('desktop:query-dirty', handler);
     return () => ipcRenderer.removeListener('desktop:query-dirty', handler);
   },
-  sendDirtyState: (paths) => ipcRenderer.send('desktop:dirty-state', paths),
+  sendDirtyState: (gen, paths) => ipcRenderer.send('desktop:dirty-state', gen, paths),
   onSaveAll: (callback) => {
     if (typeof callback !== 'function') return () => {};
-    const handler = () => callback();
+    const handler = (_event, gen) => callback(gen);
     ipcRenderer.on('desktop:save-all', handler);
     return () => ipcRenderer.removeListener('desktop:save-all', handler);
   },
-  sendSaveAllDone: (result) => ipcRenderer.send('desktop:save-all-done', result),
+  sendSaveAllDone: (gen, result) => ipcRenderer.send('desktop:save-all-done', gen, result),
+  onDiscardDrafts: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const handler = (_event, gen) => callback(gen);
+    ipcRenderer.on('desktop:discard-drafts', handler);
+    return () => ipcRenderer.removeListener('desktop:discard-drafts', handler);
+  },
+  sendDiscardDraftsDone: (gen) => ipcRenderer.send('desktop:discard-drafts-done', gen, true),
   minimize: () => ipcRenderer.invoke('window:minimize'),
   maximize: () => ipcRenderer.invoke('window:maximize'),
   close: () => ipcRenderer.invoke('window:close'),
