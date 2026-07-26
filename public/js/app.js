@@ -2197,6 +2197,15 @@
       case 'toggle-theme':
         applyTheme(state.theme === 'dark' ? 'light' : 'dark');
         break;
+      case 'export-pdf':
+        exportAs('pdf');
+        break;
+      case 'export-html':
+        exportAs('html');
+        break;
+      case 'export-md':
+        exportAs('md');
+        break;
       case 'mode-ir':
         setEditorMode('ir');
         break;
@@ -2208,6 +2217,159 @@
         break;
       default:
         break;
+    }
+  }
+
+  // ───────── Export ─────────
+  async function fetchText(url) {
+    const res = await fetch(url, { headers: { 'X-Api-Token': API_TOKEN } });
+    if (!res.ok) throw new Error(`${url}: ${res.status}`);
+    return res.text();
+  }
+
+  function blobToDataUrl(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  /**
+   * Render a document to standalone HTML: markdown through the same engine the
+   * editor uses, local images embedded as data URIs, stylesheet inlined — so
+   * the result is a single file that works with no server and no network.
+   */
+  async function buildExportHtml(doc) {
+    if (typeof Vditor === 'undefined' || !Vditor.md2html) {
+      throw new Error('渲染引擎未就绪');
+    }
+    const hljsOptions = { enable: true, style: 'github', lineNumber: false };
+    const body = await Vditor.md2html(doc.content || '', {
+      cdn: '/vendor/vditor',
+      anchor: 0,
+      markdown: { toc: true, mark: true, footnotes: true, sanitize: false },
+      hljs: hljsOptions,
+    });
+
+    // md2html only returns markup — syntax highlighting, math and diagrams are
+    // DOM passes. Run them in a live (but invisible) container so the exported
+    // file carries the finished output.
+    const stage = document.createElement('div');
+    stage.setAttribute('aria-hidden', 'true');
+    stage.style.cssText = 'position:absolute;left:-99999px;top:0;width:800px;visibility:hidden';
+    stage.innerHTML = body;
+    document.body.appendChild(stage);
+
+    try {
+      const CDN = '/vendor/vditor';
+      try {
+        Vditor.highlightRender?.(hljsOptions, stage, CDN);
+      } catch {
+        /* highlighting is cosmetic — never fail the export over it */
+      }
+      try {
+        Vditor.mathRender?.(stage, { cdn: CDN });
+        Vditor.mermaidRender?.(stage, CDN, state.theme);
+      } catch {
+        /* optional renderers */
+      }
+      // give async renderers a moment to settle
+      await new Promise((r) => setTimeout(r, 250));
+
+      // Embed workspace images; leave remote ones as links
+      await Promise.all(
+        [...stage.querySelectorAll('img')].map(async (img) => {
+          const rel = resolveDocAssetPath(doc.path, img.getAttribute('src') || '');
+          if (!rel) return;
+          try {
+            const res = await fetch(rawUrl(rel), { headers: { 'X-Api-Token': API_TOKEN } });
+            if (!res.ok) return;
+            img.setAttribute('src', await blobToDataUrl(await res.blob()));
+          } catch {
+            /* keep original src */
+          }
+        })
+      );
+
+      const [docCss, codeCss] = await Promise.all([
+        fetchText('/css/export.css').catch(() => ''),
+        fetchText('/vendor/vditor/dist/js/highlight.js/styles/github.min.css').catch(() => ''),
+      ]);
+
+      const title = (doc.name || 'document').replace(/\.(md|markdown|mdx)$/i, '');
+      return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(title)}</title>
+<style>${docCss}</style>
+<style>${codeCss}</style>
+</head>
+<body><article class="md-export">${stage.innerHTML}</article></body>
+</html>`;
+    } finally {
+      stage.remove();
+    }
+  }
+
+  function exportBaseName(doc) {
+    return (doc.name || 'document').replace(/\.(md|markdown|mdx)$/i, '');
+  }
+
+  /** Snapshot the active document with the editor's latest content */
+  function currentExportDoc() {
+    const pane = getActivePane();
+    if (!pane || !pane.activePath) {
+      showToast('请先打开一个文档', 'warn');
+      return null;
+    }
+    flushPane(pane);
+    const doc = state.docs.get(pane.activePath);
+    if (!doc) {
+      showToast('请先打开一个文档', 'warn');
+      return null;
+    }
+    return doc;
+  }
+
+  async function exportAs(kind) {
+    const doc = currentExportDoc();
+    if (!doc) return;
+    if (!isDesktopApp()) {
+      showToast('导出功能需要在桌面版中使用', 'warn');
+      return;
+    }
+    try {
+      showToast('正在导出…');
+      if (kind === 'md') {
+        const saved = await window.desktop.saveAs({
+          defaultName: `${exportBaseName(doc)}.md`,
+          filters: [{ name: 'Markdown', extensions: ['md'] }],
+          content: doc.content || '',
+        });
+        if (saved) showToast(`已导出到 ${saved}`);
+        return;
+      }
+      const html = await buildExportHtml(doc);
+      if (kind === 'html') {
+        const saved = await window.desktop.saveAs({
+          defaultName: `${exportBaseName(doc)}.html`,
+          filters: [{ name: 'HTML', extensions: ['html'] }],
+          content: html,
+        });
+        if (saved) showToast(`已导出到 ${saved}`);
+      } else if (kind === 'pdf') {
+        const saved = await window.desktop.exportPdf({
+          html,
+          defaultName: `${exportBaseName(doc)}.pdf`,
+        });
+        if (saved) showToast(`已导出到 ${saved}`);
+      }
+    } catch (e) {
+      showToast(`导出失败：${e.message}`, 'error', 5000);
     }
   }
 

@@ -1,5 +1,6 @@
 const { app, BrowserWindow, dialog, shell, Menu, ipcMain } = require('electron');
 const path = require('path');
+const fsp = require('fs/promises');
 
 const { startServer, stopServer, getWorkspaceRoot } = require('../server/index.js');
 
@@ -30,6 +31,24 @@ function createMenu() {
           label: '保存',
           accelerator: 'CmdOrCtrl+S',
           click: () => mainWindow?.webContents.send('desktop:command', 'save'),
+        },
+        { type: 'separator' },
+        {
+          label: '导出',
+          submenu: [
+            {
+              label: 'PDF…',
+              click: () => mainWindow?.webContents.send('desktop:command', 'export-pdf'),
+            },
+            {
+              label: 'HTML（单文件）…',
+              click: () => mainWindow?.webContents.send('desktop:command', 'export-html'),
+            },
+            {
+              label: 'Markdown 副本…',
+              click: () => mainWindow?.webContents.send('desktop:command', 'export-md'),
+            },
+          ],
         },
         { type: 'separator' },
         { label: '退出', role: 'quit' },
@@ -344,6 +363,64 @@ ipcMain.handle('desktop:trash', async (_event, absPath) => {
   }
   await shell.trashItem(target);
   return true;
+});
+
+/** Save arbitrary content to a user-chosen path. Returns null if cancelled. */
+ipcMain.handle('desktop:saveAs', async (_event, opts) => {
+  const { defaultName, filters, content, base64 } = opts || {};
+  const res = await dialog.showSaveDialog(mainWindow || undefined, {
+    title: '导出',
+    defaultPath: defaultName || 'export',
+    filters: Array.isArray(filters) && filters.length ? filters : undefined,
+  });
+  if (res.canceled || !res.filePath) return null;
+  await fsp.writeFile(res.filePath, base64 ? Buffer.from(content, 'base64') : String(content ?? ''), base64 ? undefined : 'utf8');
+  return res.filePath;
+});
+
+/**
+ * Render a self-contained HTML string to PDF.
+ * Goes through a temp file rather than a data: URL — a document with inlined
+ * images blows past practical URL length limits.
+ */
+ipcMain.handle('desktop:exportPdf', async (_event, opts) => {
+  const { html, defaultName } = opts || {};
+  const res = await dialog.showSaveDialog(mainWindow || undefined, {
+    title: '导出 PDF',
+    defaultPath: defaultName || 'export.pdf',
+    filters: [{ name: 'PDF', extensions: ['pdf'] }],
+  });
+  if (res.canceled || !res.filePath) return null;
+
+  const tmpFile = path.join(
+    app.getPath('temp'),
+    `md-export-${process.pid}-${Date.now()}.html`
+  );
+  await fsp.writeFile(tmpFile, String(html ?? ''), 'utf8');
+
+  const win = new BrowserWindow({
+    show: false,
+    webPreferences: { offscreen: true, javascript: false, sandbox: true },
+  });
+  try {
+    await win.loadFile(tmpFile);
+    // let fonts/images settle before painting
+    await new Promise((r) => setTimeout(r, 400));
+    const pdf = await win.webContents.printToPDF({
+      printBackground: true,
+      pageSize: 'A4',
+      margins: { marginType: 'custom', top: 0.6, bottom: 0.6, left: 0.6, right: 0.6 },
+    });
+    await fsp.writeFile(res.filePath, pdf);
+    return res.filePath;
+  } finally {
+    try {
+      win.destroy();
+    } catch {
+      /* ignore */
+    }
+    fsp.unlink(tmpFile).catch(() => {});
+  }
 });
 
 ipcMain.handle('window:minimize', () => {

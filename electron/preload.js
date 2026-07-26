@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld('desktop', {
   pickFolder: () => ipcRenderer.invoke('desktop:pickFolder'),
   getAppInfo: () => ipcRenderer.invoke('desktop:getAppInfo'),
   trashItem: (absPath) => ipcRenderer.invoke('desktop:trash', absPath),
+  saveAs: (opts) => ipcRenderer.invoke('desktop:saveAs', opts),
+  exportPdf: (opts) => ipcRenderer.invoke('desktop:exportPdf', opts),
   // Quit handshakes carry a generation id so a late reply from a timed-out
   // round is never mistaken for the answer to the current one.
   onQueryDirty: (callback) => {
