@@ -2,13 +2,17 @@
 <html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; object-src 'none'; base-uri 'none'"
+  />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Markdown</title>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/vditor@3.10.9/dist/index.css" />
+  <link rel="stylesheet" href="/vendor/vditor/dist/index.css" />
   <link
     id="hljs-theme"
     rel="stylesheet"
-    href="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11.11.1/build/styles/github-dark.min.css"
+    href="/vendor/vditor/dist/js/highlight.js/styles/github-dark.min.css"
   />
   <link rel="stylesheet" href="/css/themes.css" />
   <link rel="stylesheet" href="/css/app.css" />
@@ -32,6 +36,10 @@
             <button type="button" class="settings-width-btn" data-width="65">65%</button>
             <button type="button" class="settings-width-btn" data-width="70">70%</button>
           </div>
+          <div class="settings-label">自动保存</div>
+          <label class="quiet-check settings-autosave">
+            <input type="checkbox" id="settings-autosave" /> 修改后自动写入文件
+          </label>
         </div>
         <!-- Window controls: only meaningful in Electron; always rendered, hidden in browser via CSS -->
         <div class="win-controls" id="win-controls" hidden>
@@ -169,7 +177,7 @@
   <button type="button" id="toggle-files" hidden></button>
   <button type="button" id="toggle-outline-block" hidden></button>
 
-  <script src="https://cdn.jsdelivr.net/npm/vditor@3.10.9/dist/index.min.js"></script>
+  <script src="/vendor/vditor/dist/index.min.js"></script>
   <script src="/js/app.js"></script>
 </body>
 </html>

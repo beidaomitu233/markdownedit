@@ -23,8 +23,8 @@
   ],
   "dependencies": {
     "chokidar": "^4.0.3",
-    "cors": "^2.8.5",
     "express": "^4.21.2",
+    "vditor": "3.10.9",
     "ws": "^8.18.0"
   },
   "devDependencies": {
@@ -55,11 +55,15 @@
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         },
         {
           "target": "portable",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "artifactName": "${productName}-${version}-${arch}.${ext}"

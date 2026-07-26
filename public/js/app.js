@@ -29,6 +29,9 @@
     ws: null,
     searchTimer: null,
     outlineTimer: null,
+    autosave: localStorage.getItem('md-autosave') === '1',
+    autosaveTimer: null,
+    draftTimer: null,
   };
 
   let paneSeq = 0;
@@ -81,14 +84,140 @@
   };
 
   // ───────── Utils ─────────
+  // API token handed over by the server via the page URL (see server/index.js)
+  const API_TOKEN = (() => {
+    const q = new URLSearchParams(location.search).get('token');
+    try {
+      if (q) {
+        sessionStorage.setItem('md-token', q);
+        return q;
+      }
+      return sessionStorage.getItem('md-token') || '';
+    } catch {
+      return q || '';
+    }
+  })();
+
+  function rawUrl(relPath) {
+    return `/api/raw?path=${encodeURIComponent(relPath)}&token=${encodeURIComponent(API_TOKEN)}`;
+  }
+
   async function api(url, options = {}) {
     const res = await fetch(url, {
-      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
       ...options,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Api-Token': API_TOKEN,
+        ...(options.headers || {}),
+      },
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || res.statusText);
+    if (!res.ok) {
+      const err = new Error(data.error || res.statusText);
+      err.status = res.status;
+      throw err;
+    }
     return data;
+  }
+
+  function isMarkdownPath(p) {
+    return /\.(md|markdown|mdx)$/i.test(String(p || ''));
+  }
+
+  // ───────── Toast ─────────
+  let toastHost = null;
+  function showToast(msg, type = 'info', timeout = 3600) {
+    if (!toastHost) {
+      toastHost = document.createElement('div');
+      toastHost.className = 'toast-host';
+      document.body.appendChild(toastHost);
+    }
+    const t = document.createElement('div');
+    t.className = `toast ${type}`;
+    t.textContent = msg;
+    toastHost.appendChild(t);
+    requestAnimationFrame(() => t.classList.add('show'));
+    setTimeout(() => {
+      t.classList.remove('show');
+      setTimeout(() => t.remove(), 300);
+    }, timeout);
+  }
+
+  // ───────── Crash-recovery drafts (localStorage) ─────────
+  function draftKey(docPath) {
+    return `md-draft:${state.workspace || ''}:${docPath}`;
+  }
+
+  function writeDraft(doc) {
+    if (!doc || !isDirty(doc)) return;
+    if ((doc.content || '').length > 2 * 1024 * 1024) return;
+    try {
+      localStorage.setItem(
+        draftKey(doc.path),
+        JSON.stringify({ content: doc.content, baseMtime: doc.mtime, savedAt: Date.now() })
+      );
+    } catch {
+      /* storage full — skip draft */
+    }
+  }
+
+  function readDraft(docPath) {
+    try {
+      const raw = localStorage.getItem(draftKey(docPath));
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function clearDraft(docPath) {
+    try {
+      localStorage.removeItem(draftKey(docPath));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /**
+   * Reverse of fixRenderedImages: wysiwyg getValue() serializes the live DOM
+   * (lute.VditorDOM2Md), so rewritten `/api/raw?path=…` srcs would otherwise
+   * leak into the saved markdown. Convert them back to doc-relative paths.
+   */
+  function denormalizeAssetUrls(docPath, md) {
+    if (!md || md.indexOf('/api/raw?') === -1) return md;
+    const docDir = docPath && docPath.includes('/') ? docPath.slice(0, docPath.lastIndexOf('/')) : '';
+    return md.replace(
+      /(?:https?:\/\/[^/\s"'()<>]+)?\/api\/raw\?path=([^"'()<>\s&]+)(?:&[^"'()<>\s]*)?/g,
+      (match, enc) => {
+        let rel;
+        try {
+          rel = decodeURIComponent(enc);
+        } catch {
+          return match;
+        }
+        const from = docDir ? docDir.split('/') : [];
+        const to = rel.split('/');
+        while (from.length && to.length && from[0] === to[0]) {
+          from.shift();
+          to.shift();
+        }
+        const out = [...from.map(() => '..'), ...to].join('/');
+        return out.startsWith('.') ? out : `./${out}`;
+      }
+    );
+  }
+
+  /** Single safe path for reading editor content back into the doc buffer */
+  function markdownFromPane(pane) {
+    if (pane.plainEl) return pane.plainEl.value;
+    if (!pane.vditor) return null;
+    let v;
+    try {
+      v = pane.vditor.getValue();
+    } catch {
+      return null;
+    }
+    return denormalizeAssetUrls(pane.activePath, v);
   }
 
   function escapeHtml(s) {
@@ -148,8 +277,8 @@
     if (hljsLink) {
       hljsLink.href =
         theme === 'dark'
-          ? 'https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11.11.1/build/styles/github-dark.min.css'
-          : 'https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11.11.1/build/styles/github.min.css';
+          ? '/vendor/vditor/dist/js/highlight.js/styles/github-dark.min.css'
+          : '/vendor/vditor/dist/js/highlight.js/styles/github.min.css';
     }
     for (const pane of state.panes) {
       if (pane.vditor) {
@@ -179,7 +308,7 @@
   // ───────── WebSocket ─────────
   function connectWs() {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    const ws = new WebSocket(`${proto}://${location.host}`);
+    const ws = new WebSocket(`${proto}://${location.host}/?token=${encodeURIComponent(API_TOKEN)}`);
     state.ws = ws;
     ws.onmessage = (ev) => {
       let msg;
@@ -207,13 +336,18 @@
             doc.content = file.content;
             doc.savedContent = file.content;
             doc.mtime = file.mtime;
+            doc.externalNotice = false;
             for (const pane of state.panes) {
-              if (pane.activePath === msg.path && pane.vditor) {
-                pane.vditor.setValue(file.content);
+              if (pane.activePath === msg.path) {
+                if (pane.vditor) pane.vditor.setValue(file.content);
+                else if (pane.plainEl) pane.plainEl.value = file.content;
               }
             }
             renderAllTabs();
             updateStatus();
+          } else if (!doc.externalNotice) {
+            doc.externalNotice = true;
+            showToast(`「${doc.name}」已在磁盘上被外部修改，保存时将提示冲突`, 'warn', 5000);
           }
         }
       } catch {
@@ -506,13 +640,7 @@
       const i = state.panes.findIndex((p) => p.id === fromPaneId);
       if (i >= 0) {
         const gone = state.panes[i];
-        if (gone.vditor) {
-          try {
-            gone.vditor.destroy();
-          } catch {
-            /* ignore */
-          }
-        }
+        destroyPaneEditor(gone);
         state.panes.splice(i, 1);
       }
     }
@@ -618,13 +746,7 @@
     const pane = state.panes[idx];
     // flush
     flushPane(pane);
-    if (pane.vditor) {
-      try {
-        pane.vditor.destroy();
-      } catch {
-        /* ignore */
-      }
-    }
+    destroyPaneEditor(pane);
     state.panes.splice(idx, 1);
     if (state.activePaneId === paneId) {
       state.activePaneId = state.panes[Math.max(0, idx - 1)].id;
@@ -757,14 +879,7 @@
   }
 
   function showPaneEmpty(pane) {
-    if (pane.vditor) {
-      try {
-        pane.vditor.destroy();
-      } catch {
-        /* ignore */
-      }
-      pane.vditor = null;
-    }
+    destroyPaneEditor(pane);
     if (pane.host) {
       pane.host.innerHTML = '<div class="pane-empty">从资源管理器打开文件，或 Ctrl+N 新建</div>';
     }
@@ -852,10 +967,11 @@
   }
 
   function flushPane(pane) {
-    if (pane.vditor && pane.activePath) {
-      const doc = state.docs.get(pane.activePath);
-      if (doc) doc.content = pane.vditor.getValue();
-    }
+    if (!pane.activePath) return;
+    const doc = state.docs.get(pane.activePath);
+    if (!doc) return;
+    const md = markdownFromPane(pane);
+    if (typeof md === 'string') doc.content = md;
   }
 
   async function openFile(relPath, { paneId, side } = {}) {
@@ -874,13 +990,24 @@
 
     if (!state.docs.has(relPath)) {
       const file = await api(`/api/file?path=${encodeURIComponent(relPath)}`);
-      state.docs.set(relPath, {
+      const doc = {
         path: file.path,
         name: file.name,
         content: file.content,
         savedContent: file.content,
         mtime: file.mtime,
-      });
+      };
+      const draft = readDraft(relPath);
+      if (draft && typeof draft.content === 'string' && draft.content !== file.content) {
+        const restore = confirm(
+          `检测到「${file.name}」有未保存的草稿（可能由上次异常退出产生）。\n\n` +
+            '确定 = 恢复草稿内容（之后 Ctrl+S 写入文件）\n' +
+            '取消 = 丢弃草稿，使用磁盘内容'
+        );
+        if (restore) doc.content = draft.content;
+        else clearDraft(relPath);
+      }
+      state.docs.set(relPath, doc);
     }
     const doc = state.docs.get(relPath);
     if (!pane.tabs.includes(relPath)) pane.tabs.push(relPath);
@@ -920,7 +1047,11 @@
     pane.tabs = pane.tabs.filter((p) => p !== path);
     // if no pane references this doc, drop buffer (unless dirty and user cancelled already handled)
     const stillOpen = state.panes.some((p) => p.tabs.includes(path));
-    if (!stillOpen) state.docs.delete(path);
+    if (!stillOpen) {
+      state.docs.delete(path);
+      // user consciously closed (and confirmed discarding if dirty) — draft must not resurrect
+      clearDraft(path);
+    }
 
     if (pane.activePath === path) {
       pane.activePath = pane.tabs[pane.tabs.length - 1] || null;
@@ -971,12 +1102,11 @@
     pane.host.querySelectorAll('img').forEach((img) => {
       const src = img.getAttribute('src') || '';
       const abs = resolveDocAssetPath(pane.activePath, src);
-      if (abs) img.src = `/api/raw?path=${encodeURIComponent(abs)}`;
+      if (abs) img.src = rawUrl(abs);
     });
   }
 
-  function initVditor(pane, content) {
-    if (!pane.host) return;
+  function destroyPaneEditor(pane) {
     if (pane.vditor) {
       try {
         pane.vditor.destroy();
@@ -985,7 +1115,36 @@
       }
       pane.vditor = null;
     }
+    pane.plainEl = null;
+  }
+
+  /** Non-markdown files: plain textarea. Vditor WYSIWYG would re-serialize
+   *  (and thus corrupt) source files through markdown normalization. */
+  function initPlainEditor(pane, content) {
+    const ta = document.createElement('textarea');
+    ta.className = 'plain-editor';
+    ta.spellcheck = false;
+    ta.value = content || '';
+    ta.addEventListener('input', () => {
+      if (!pane.activePath) return;
+      const doc = state.docs.get(pane.activePath);
+      if (!doc) return;
+      doc.content = ta.value;
+      markDocChanged(pane, doc);
+    });
+    pane.host.appendChild(ta);
+    pane.plainEl = ta;
+    updateOutline();
+  }
+
+  function initVditor(pane, content) {
+    if (!pane.host) return;
+    destroyPaneEditor(pane);
     pane.host.innerHTML = '';
+    if (pane.activePath && !isMarkdownPath(pane.activePath)) {
+      initPlainEditor(pane, content);
+      return;
+    }
     const hostId = `vditor-${pane.id}-${Date.now()}`;
     const mount = document.createElement('div');
     mount.id = hostId;
@@ -1003,6 +1162,9 @@
       // Feishu-like: pure WYSIWYG — never flash raw markdown on focus
       mode: state.editorMode === 'sv' ? 'sv' : 'wysiwyg',
       value: displayValue,
+      // Lazy-loaded engine assets (lute, hljs, …) must come from the local
+      // server, never a CDN — the app has to work fully offline.
+      cdn: '/vendor/vditor',
       theme: state.theme === 'dark' ? 'dark' : 'classic',
       icon: 'material',
       lang: 'zh_CN',
@@ -1024,6 +1186,8 @@
         markdown: {
           toc: true,
           mark: true,
+          // Raw HTML fidelity is kept (round-trip safety); script execution is
+          // blocked by the page CSP (script-src 'self') instead of sanitizing.
           sanitize: false,
           // false: avoid vditor-wysiwyg__preview duplicate code boxes on click
           codeBlockPreview: false,
@@ -1160,11 +1324,26 @@
     if (!pane.vditor || !pane.activePath) return;
     const doc = state.docs.get(pane.activePath);
     if (!doc) return;
-    doc.content = pane.vditor.getValue();
+    const md = markdownFromPane(pane);
+    if (typeof md === 'string') doc.content = md;
+    markDocChanged(pane, doc);
+  }
+
+  /** Shared dirty pipeline: UI refresh + crash draft + optional autosave */
+  function markDocChanged(pane, doc) {
     el.btnSave.disabled = !isDirty(doc);
     renderPaneTabs(pane);
     renderTree();
     updateStatus();
+    clearTimeout(state.draftTimer);
+    state.draftTimer = setTimeout(() => writeDraft(doc), 800);
+    if (state.autosave) {
+      clearTimeout(state.autosaveTimer);
+      state.autosaveTimer = setTimeout(() => {
+        const d = state.docs.get(doc.path);
+        if (d && isDirty(d)) saveDoc(d, { silent: true });
+      }, 1500);
+    }
     clearTimeout(state.outlineTimer);
     state.outlineTimer = setTimeout(updateOutline, 200);
   }
@@ -1207,36 +1386,62 @@
     });
   }
 
-  async function saveActive() {
-    const pane = getActivePane();
-    if (!pane || !pane.activePath) return;
-    flushPane(pane);
-    // also flush other panes sharing the doc
-    for (const p of state.panes) {
-      if (p.activePath === pane.activePath) flushPane(p);
-    }
-    const doc = state.docs.get(pane.activePath);
-    if (!doc || !isDirty(doc)) return;
-
+  /**
+   * Save one doc. Sends baseMtime so the server can 409 when the file changed
+   * on disk since we loaded it (external edit) instead of silently clobbering.
+   */
+  async function saveDoc(doc, { silent = false, force = false } = {}) {
+    if (!doc || !isDirty(doc)) return true;
     state.suppressFs = true;
     try {
       const res = await api('/api/file', {
         method: 'PUT',
-        body: JSON.stringify({ path: doc.path, content: doc.content }),
+        body: JSON.stringify({
+          path: doc.path,
+          content: doc.content,
+          baseMtime: force ? null : doc.mtime,
+        }),
       });
       doc.savedContent = doc.content;
       doc.mtime = res.mtime;
-      el.btnSave.disabled = true;
+      doc.externalNotice = false;
+      clearDraft(doc.path);
+      const active = getActiveDoc();
+      el.btnSave.disabled = !active || !isDirty(active);
       renderAllTabs();
       renderTree();
       updateStatus();
+      return true;
     } catch (e) {
-      alert('保存失败：' + e.message);
+      if (e && e.status === 409) {
+        if (silent) {
+          showToast(`「${doc.name}」磁盘版本已变化，自动保存暂停，请手动保存`, 'warn');
+          return false;
+        }
+        const overwrite = confirm(
+          `「${doc.name}」在磁盘上已被其他程序修改。\n\n` +
+            '确定 = 用当前编辑器内容覆盖磁盘版本\n' +
+            '取消 = 暂不保存（编辑内容保留在编辑器与草稿中）'
+        );
+        if (overwrite) return saveDoc(doc, { force: true });
+        return false;
+      }
+      if (silent) showToast(`自动保存失败：${e.message}`, 'error');
+      else alert('保存失败：' + e.message);
+      return false;
     } finally {
       setTimeout(() => {
         state.suppressFs = false;
       }, 400);
     }
+  }
+
+  async function saveActive() {
+    const pane = getActivePane();
+    if (!pane || !pane.activePath) return;
+    flushPane(pane);
+    const doc = state.docs.get(pane.activePath);
+    if (doc) await saveDoc(doc);
   }
 
   // ───────── Outline (left panel) ─────────
@@ -1249,13 +1454,14 @@
       el.outlineList.innerHTML = '<div class="outline-empty">—</div>';
       return;
     }
+    if (!isMarkdownPath(doc.path)) {
+      el.outlineList.innerHTML = '<div class="outline-empty">—</div>';
+      return;
+    }
     let md = doc.content;
     if (pane && pane.vditor) {
-      try {
-        md = pane.vditor.getValue();
-      } catch {
-        /* use buffer */
-      }
+      const fromPane = markdownFromPane(pane);
+      if (typeof fromPane === 'string') md = fromPane;
     }
     const lines = md.split(/\r?\n/);
     const items = [];
@@ -1472,25 +1678,42 @@
         method: 'POST',
         body: JSON.stringify({ path: node.path, newName }),
       });
-      // rewrite docs map keys
+      // rewrite ALL state keyed by path — including children of a renamed dir
       const remap = (oldPath, newPath) => {
-        if (state.docs.has(oldPath)) {
-          const doc = state.docs.get(oldPath);
-          state.docs.delete(oldPath);
-          doc.path = newPath;
-          doc.name = newPath.includes('/') ? newPath.slice(newPath.lastIndexOf('/') + 1) : newPath;
-          state.docs.set(newPath, doc);
-        }
-        for (const pane of state.panes) {
-          pane.tabs = pane.tabs.map((t) => (t === oldPath ? newPath : t.startsWith(oldPath + '/') ? newPath + t.slice(oldPath.length) : t));
-          if (pane.activePath === oldPath) pane.activePath = newPath;
-          else if (pane.activePath && pane.activePath.startsWith(oldPath + '/')) {
-            pane.activePath = newPath + pane.activePath.slice(oldPath.length);
+        const moved = (p) =>
+          p === oldPath
+            ? newPath
+            : p.startsWith(oldPath + '/')
+              ? newPath + p.slice(oldPath.length)
+              : null;
+        for (const key of [...state.docs.keys()]) {
+          const np = moved(key);
+          if (!np) continue;
+          const doc = state.docs.get(key);
+          state.docs.delete(key);
+          doc.path = np;
+          doc.name = np.includes('/') ? np.slice(np.lastIndexOf('/') + 1) : np;
+          state.docs.set(np, doc);
+          const draft = readDraft(key);
+          if (draft) {
+            clearDraft(key);
+            try {
+              localStorage.setItem(draftKey(np), JSON.stringify(draft));
+            } catch {
+              /* ignore */
+            }
           }
         }
-        if (state.expanded.has(oldPath)) {
-          state.expanded.delete(oldPath);
-          state.expanded.add(newPath);
+        for (const pane of state.panes) {
+          pane.tabs = pane.tabs.map((t) => moved(t) || t);
+          if (pane.activePath) pane.activePath = moved(pane.activePath) || pane.activePath;
+        }
+        for (const key of [...state.expanded]) {
+          const np = moved(key);
+          if (np) {
+            state.expanded.delete(key);
+            state.expanded.add(np);
+          }
         }
       };
       remap(node.path, res.path);
@@ -1507,13 +1730,30 @@
   }
 
   async function deleteNode(node) {
-    if (!confirm(`确定删除「${node.name}」？此操作不可撤销。`)) return;
+    const canTrash =
+      isDesktopApp() && typeof window.desktop.trashItem === 'function' && !!state.workspace;
+    const msg = canTrash
+      ? `确定删除「${node.name}」？将移动到系统回收站。`
+      : `确定删除「${node.name}」？此操作不可撤销。`;
+    if (!confirm(msg)) return;
     state.suppressFs = true;
     try {
-      await api('/api/file', {
-        method: 'DELETE',
-        body: JSON.stringify({ path: node.path }),
-      });
+      let trashed = false;
+      if (canTrash) {
+        try {
+          const root = state.workspace.replace(/[\\/]+$/, '');
+          await window.desktop.trashItem(`${root}/${node.path}`);
+          trashed = true;
+        } catch {
+          /* trash unavailable → fall back to hard delete below */
+        }
+      }
+      if (!trashed) {
+        await api('/api/file', {
+          method: 'DELETE',
+          body: JSON.stringify({ path: node.path }),
+        });
+      }
       for (const pane of state.panes) {
         const victims = pane.tabs.filter(
           (t) => t === node.path || t.startsWith(node.path + '/')
@@ -1521,6 +1761,7 @@
         for (const p of victims) {
           pane.tabs = pane.tabs.filter((t) => t !== p);
           state.docs.delete(p);
+          clearDraft(p);
         }
         if (
           pane.activePath === node.path ||
@@ -1813,6 +2054,15 @@
         applyContentWidth(btn.dataset.width);
       });
     });
+    const autosaveCheck = $('#settings-autosave');
+    if (autosaveCheck) {
+      autosaveCheck.checked = state.autosave;
+      autosaveCheck.addEventListener('change', () => {
+        state.autosave = autosaveCheck.checked;
+        localStorage.setItem('md-autosave', state.autosave ? '1' : '0');
+        showToast(state.autosave ? '已开启自动保存' : '已关闭自动保存');
+      });
+    }
     document.addEventListener('click', (e) => {
       if (!settingsPop || settingsPop.hidden) return;
       if (e.target.closest('#settings-pop') || e.target.closest('#btn-settings')) return;
@@ -1939,12 +2189,18 @@
 
     window.addEventListener('beforeunload', (e) => {
       for (const pane of state.panes) flushPane(pane);
+      let hasDirty = false;
       for (const doc of state.docs.values()) {
         if (isDirty(doc)) {
-          e.preventDefault();
-          e.returnValue = '';
-          return;
+          hasDirty = true;
+          writeDraft(doc);
         }
+      }
+      // Desktop quits are guarded by the main process dialog (destroy() skips
+      // beforeunload anyway); only browser mode relies on this prompt.
+      if (hasDirty && !isDesktopApp()) {
+        e.preventDefault();
+        e.returnValue = '';
       }
     });
   }
@@ -1973,6 +2229,36 @@
       }
       if (typeof window.desktop.onCommand === 'function') {
         window.desktop.onCommand((cmd) => runCommand(cmd));
+      }
+      // Main-process quit flow: report dirty docs, save-all on request
+      if (typeof window.desktop.onQueryDirty === 'function') {
+        window.desktop.onQueryDirty(() => {
+          try {
+            for (const pane of state.panes) flushPane(pane);
+            const dirty = [...state.docs.values()].filter(isDirty);
+            for (const d of dirty) writeDraft(d);
+            window.desktop.sendDirtyState(dirty.map((d) => d.path));
+          } catch {
+            window.desktop.sendDirtyState([]);
+          }
+        });
+      }
+      if (typeof window.desktop.onSaveAll === 'function') {
+        window.desktop.onSaveAll(async () => {
+          try {
+            for (const pane of state.panes) flushPane(pane);
+            let ok = true;
+            for (const doc of [...state.docs.values()]) {
+              if (isDirty(doc)) {
+                const saved = await saveDoc(doc, { silent: true });
+                if (!saved) ok = false;
+              }
+            }
+            window.desktop.sendSaveAllDone({ ok });
+          } catch (err) {
+            window.desktop.sendSaveAllDone({ ok: false, error: String((err && err.message) || err) });
+          }
+        });
       }
     }
 

@@ -153,8 +153,22 @@ async function createWindow() {
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    if (/^https?:/i.test(url)) shell.openExternal(url);
     return { action: 'deny' };
+  });
+
+  // In-page links must never navigate the app shell away; open externally instead
+  mainWindow.webContents.on('will-navigate', (e, url) => {
+    if (serverInfo && url.startsWith(serverInfo.url)) return;
+    e.preventDefault();
+    if (/^https?:/i.test(url)) shell.openExternal(url);
+  });
+
+  // Alt+F4 / system close must go through the unsaved-changes check too
+  mainWindow.on('close', (e) => {
+    if (isQuitting) return;
+    e.preventDefault();
+    requestQuit();
   });
 
   mainWindow.on('closed', () => {
@@ -169,7 +183,7 @@ async function createWindow() {
     mainWindow?.webContents.send('desktop:maximize-changed', false);
   });
 
-  await mainWindow.loadURL(serverInfo.url);
+  await mainWindow.loadURL(`${serverInfo.url}/?token=${serverInfo.token}`);
 }
 
 ipcMain.handle('desktop:isElectron', () => true);
@@ -200,6 +214,94 @@ function forceQuitApp() {
   });
 }
 
+/**
+ * Ask the renderer which docs are dirty.
+ * Resolves to a path array, or null if the renderer is unresponsive.
+ */
+function queryDirtyDocs() {
+  if (!mainWindow || mainWindow.isDestroyed()) return Promise.resolve([]);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      ipcMain.removeListener('desktop:dirty-state', onState);
+      resolve(null);
+    }, 1200);
+    const onState = (_event, list) => {
+      clearTimeout(timer);
+      resolve(Array.isArray(list) ? list : []);
+    };
+    ipcMain.once('desktop:dirty-state', onState);
+    mainWindow.webContents.send('desktop:query-dirty');
+  });
+}
+
+let closing = false;
+
+/**
+ * Quit path that never destroys the window while unsaved changes exist,
+ * but still guarantees quit even if the renderer hangs (destroy() skips
+ * beforeunload, so the renderer cannot be trusted to guard data on its own).
+ */
+async function requestQuit() {
+  if (isQuitting || closing) return;
+  closing = true;
+  try {
+    const dirty = await queryDirtyDocs();
+    if (dirty === null || dirty.length === 0) {
+      forceQuitApp();
+      return;
+    }
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      title: '未保存的更改',
+      message: `有 ${dirty.length} 个文件未保存`,
+      detail: dirty.slice(0, 8).join('\n') + (dirty.length > 8 ? '\n…' : ''),
+      buttons: ['保存并退出', '不保存退出', '取消'],
+      defaultId: 0,
+      cancelId: 2,
+      noLink: true,
+    });
+    if (response === 2) return;
+    if (response === 1) {
+      forceQuitApp();
+      return;
+    }
+    const saved = await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        ipcMain.removeListener('desktop:save-all-done', onDone);
+        resolve(false);
+      }, 8000);
+      const onDone = (_event, result) => {
+        clearTimeout(timer);
+        resolve(!!(result && result.ok));
+      };
+      ipcMain.once('desktop:save-all-done', onDone);
+      mainWindow.webContents.send('desktop:save-all');
+    });
+    if (saved) {
+      forceQuitApp();
+    } else {
+      await dialog.showMessageBox(mainWindow, {
+        type: 'error',
+        title: '保存失败',
+        message: '部分文件保存失败，已取消退出',
+        detail: '请在编辑器中手动保存后再退出（未保存内容已写入本地草稿）。',
+        buttons: ['知道了'],
+        noLink: true,
+      });
+    }
+  } finally {
+    closing = false;
+  }
+}
+
+ipcMain.handle('desktop:trash', async (_event, absPath) => {
+  if (typeof absPath !== 'string' || !path.isAbsolute(absPath)) {
+    throw new Error('absolute path required');
+  }
+  await shell.trashItem(path.normalize(absPath));
+  return true;
+});
+
 ipcMain.handle('window:minimize', () => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.minimize();
 });
@@ -215,8 +317,8 @@ ipcMain.handle('window:maximize', () => {
 });
 
 ipcMain.handle('window:close', () => {
-  // Must not rely on window.close() + async before-quit (can hang on open WS/HTTP)
-  forceQuitApp();
+  // Confirm-unsaved flow with a hang-proof fallback (renderer timeout → force quit)
+  requestQuit();
   return true;
 });
 
@@ -249,7 +351,7 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', (e) => {
   if (isQuitting) return;
-  // Prevent default async hang; we own the quit path
+  // Prevent default async hang; route through the unsaved-changes check
   e.preventDefault();
-  forceQuitApp();
+  requestQuit();
 });

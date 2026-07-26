@@ -4,6 +4,21 @@ contextBridge.exposeInMainWorld('desktop', {
   isElectron: true,
   pickFolder: () => ipcRenderer.invoke('desktop:pickFolder'),
   getAppInfo: () => ipcRenderer.invoke('desktop:getAppInfo'),
+  trashItem: (absPath) => ipcRenderer.invoke('desktop:trash', absPath),
+  onQueryDirty: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const handler = () => callback();
+    ipcRenderer.on('desktop:query-dirty', handler);
+    return () => ipcRenderer.removeListener('desktop:query-dirty', handler);
+  },
+  sendDirtyState: (paths) => ipcRenderer.send('desktop:dirty-state', paths),
+  onSaveAll: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const handler = () => callback();
+    ipcRenderer.on('desktop:save-all', handler);
+    return () => ipcRenderer.removeListener('desktop:save-all', handler);
+  },
+  sendSaveAllDone: (result) => ipcRenderer.send('desktop:save-all-done', result),
   minimize: () => ipcRenderer.invoke('window:minimize'),
   maximize: () => ipcRenderer.invoke('window:maximize'),
   close: () => ipcRenderer.invoke('window:close'),

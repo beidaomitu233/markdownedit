@@ -1,5 +1,4 @@
 const express = require('express');
-const cors = require('cors');
 const path = require('path');
 const fsp = require('fs/promises');
 const fs = require('fs');
@@ -9,13 +8,44 @@ const { WebSocketServer } = require('ws');
 const chokidar = require('chokidar');
 
 const PORT = process.env.PORT || 3456;
+
+// Per-process secret: every /api request and the WS handshake must present it.
+// Keeps drive-by web pages (even with DNS rebinding) away from the file API.
+const API_TOKEN = crypto.randomBytes(24).toString('hex');
+const LOOPBACK_HOST_RE = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
+
 const app = express();
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server });
+const wss = new WebSocketServer({
+  server,
+  verifyClient: ({ req }) => {
+    if (!LOOPBACK_HOST_RE.test(req.headers.host || '')) return false;
+    try {
+      const url = new URL(req.url, 'http://localhost');
+      return url.searchParams.get('token') === API_TOKEN;
+    } catch {
+      return false;
+    }
+  },
+});
 
-app.use(cors());
+app.use((req, res, next) => {
+  if (!LOOPBACK_HOST_RE.test(req.headers.host || '')) {
+    return res.status(403).json({ error: 'Forbidden host' });
+  }
+  next();
+});
+app.use('/api', (req, res, next) => {
+  const token = req.headers['x-api-token'] || req.query.token;
+  if (token !== API_TOKEN) {
+    return res.status(403).json({ error: 'Invalid or missing token' });
+  }
+  next();
+});
 app.use(express.json({ limit: '40mb' }));
 app.use(express.static(path.join(__dirname, '..', 'public')));
+// Vditor + highlight.js assets served locally (offline-first; no CDN)
+app.use('/vendor/vditor', express.static(path.join(__dirname, '..', 'node_modules', 'vditor')));
 
 /** @type {string|null} */
 let workspaceRoot = null;
@@ -242,9 +272,19 @@ app.get('/api/file', async (req, res) => {
 
 app.put('/api/file', async (req, res) => {
   try {
-    const { path: rel, content } = req.body || {};
+    const { path: rel, content, baseMtime } = req.body || {};
     if (!rel) return res.status(400).json({ error: 'path required' });
     const abs = resolveSafe(String(rel));
+    if (baseMtime !== undefined && baseMtime !== null) {
+      try {
+        const cur = await fsp.stat(abs);
+        if (cur.isFile() && Math.abs(cur.mtimeMs - Number(baseMtime)) > 0.5) {
+          return res.status(409).json({ error: 'conflict', mtime: cur.mtimeMs });
+        }
+      } catch {
+        /* file missing on disk — nothing to conflict with */
+      }
+    }
     await fsp.mkdir(path.dirname(abs), { recursive: true });
     await fsp.writeFile(abs, content ?? '', 'utf8');
     const stat = await fsp.stat(abs);
@@ -532,8 +572,8 @@ function startServer(options = {}) {
       const actualPort = typeof addr === 'object' && addr ? addr.port : port;
       const url = `http://${host}:${actualPort}`;
       console.log(`\n  Markdown 本地编辑器已启动`);
-      console.log(`  访问地址: ${url}\n`);
-      resolve({ server, port: actualPort, host, url });
+      console.log(`  访问地址: ${url}/?token=${API_TOKEN}\n`);
+      resolve({ server, port: actualPort, host, url, token: API_TOKEN });
     };
     server.once('error', onError);
     server.once('listening', onListening);
