@@ -2220,6 +2220,111 @@
     }
   }
 
+  // ───────── Quick open (Ctrl+P) ─────────
+  const quick = { items: [], index: 0, open: false };
+
+  function flattenFiles(nodes, acc = []) {
+    for (const n of nodes) {
+      if (n.type === 'dir') flattenFiles(n.children || [], acc);
+      else acc.push(n);
+    }
+    return acc;
+  }
+
+  /**
+   * Subsequence match, the way editors' file switchers behave: "apjs" finds
+   * "app.js". Score prefers matches in the file name and tight runs.
+   */
+  function fuzzyScore(text, query) {
+    if (!query) return 0;
+    const hay = text.toLowerCase();
+    const needle = query.toLowerCase();
+    let score = 0;
+    let from = 0;
+    let last = -2;
+    const nameStart = hay.lastIndexOf('/') + 1;
+    for (const ch of needle) {
+      const at = hay.indexOf(ch, from);
+      if (at === -1) return -1;
+      if (at === last + 1) score += 6; // consecutive
+      if (at >= nameStart) score += 4; // in the file name, not the folders
+      if (at === nameStart || hay[at - 1] === '/' || hay[at - 1] === '-' || hay[at - 1] === '_') {
+        score += 3; // word boundary
+      }
+      last = at;
+      from = at + 1;
+    }
+    return score - text.length * 0.05;
+  }
+
+  function renderQuickOpen() {
+    const list = $('#quickopen-list');
+    if (!list) return;
+    list.innerHTML = '';
+    if (!quick.items.length) {
+      list.innerHTML = '<div class="quickopen-empty">无匹配文件</div>';
+      return;
+    }
+    quick.items.forEach((item, i) => {
+      const row = document.createElement('div');
+      row.className = 'quickopen-item' + (i === quick.index ? ' active' : '');
+      const dir = item.path.includes('/') ? item.path.slice(0, item.path.lastIndexOf('/')) : '';
+      row.innerHTML =
+        `<span class="qo-name">${escapeHtml(item.name)}</span>` +
+        (dir ? `<span class="qo-dir">${escapeHtml(dir)}</span>` : '');
+      row.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        chooseQuickOpen(i);
+      });
+      list.appendChild(row);
+    });
+    list.querySelector('.quickopen-item.active')?.scrollIntoView({ block: 'nearest' });
+  }
+
+  function updateQuickOpen() {
+    const input = $('#quickopen-input');
+    const q = (input?.value || '').trim();
+    const all = flattenFiles(state.tree);
+    quick.items = (
+      q
+        ? all
+            .map((n) => ({ n, s: fuzzyScore(n.path, q) }))
+            .filter((x) => x.s >= 0)
+            .sort((a, b) => b.s - a.s)
+            .map((x) => x.n)
+        : all
+    ).slice(0, 40);
+    quick.index = 0;
+    renderQuickOpen();
+  }
+
+  function openQuickOpen() {
+    if (!state.workspace) {
+      showToast('请先打开文件夹', 'warn');
+      return;
+    }
+    const overlay = $('#quickopen-overlay');
+    const input = $('#quickopen-input');
+    if (!overlay || !input) return;
+    quick.open = true;
+    overlay.hidden = false;
+    input.value = '';
+    updateQuickOpen();
+    input.focus();
+  }
+
+  function closeQuickOpen() {
+    quick.open = false;
+    const overlay = $('#quickopen-overlay');
+    if (overlay) overlay.hidden = true;
+  }
+
+  function chooseQuickOpen(i) {
+    const item = quick.items[i != null ? i : quick.index];
+    closeQuickOpen();
+    if (item) openFile(item.path).catch((e) => showToast(e.message, 'error'));
+  }
+
   // ───────── Export ─────────
   async function fetchText(url) {
     const res = await fetch(url, { headers: { 'X-Api-Token': API_TOKEN } });
@@ -2480,8 +2585,39 @@
       });
     });
 
+    const qoInput = $('#quickopen-input');
+    qoInput?.addEventListener('input', updateQuickOpen);
+    qoInput?.addEventListener('keydown', (e) => {
+      // keep these from reaching the global shortcut handler below —
+      // Ctrl+P in particular would otherwise re-open and reset the palette
+      e.stopPropagation();
+      if (e.key === 'ArrowDown' || (e.ctrlKey && e.key.toLowerCase() === 'n')) {
+        e.preventDefault();
+        quick.index = Math.min(quick.index + 1, quick.items.length - 1);
+        renderQuickOpen();
+      } else if (e.key === 'ArrowUp' || (e.ctrlKey && e.key.toLowerCase() === 'p')) {
+        e.preventDefault();
+        quick.index = Math.max(quick.index - 1, 0);
+        renderQuickOpen();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        chooseQuickOpen();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        closeQuickOpen();
+      }
+    });
+    $('#quickopen-overlay')?.addEventListener('click', (e) => {
+      if (e.target.id === 'quickopen-overlay') closeQuickOpen();
+    });
+
     document.addEventListener('keydown', (e) => {
       const mod = e.ctrlKey || e.metaKey;
+      if (mod && !e.shiftKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        openQuickOpen();
+        return;
+      }
       if (mod && e.key.toLowerCase() === 's') {
         e.preventDefault();
         saveActive();
@@ -2517,6 +2653,7 @@
       }
       if (e.key === 'Escape') {
         hideContextMenu();
+        closeQuickOpen();
         closeSearchOverlay();
         if (el.folderModal && !el.folderModal.hidden) closeFolderModal();
         if (el.promptModal && !el.promptModal.hidden) el.promptModal.hidden = true;

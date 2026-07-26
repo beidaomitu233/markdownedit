@@ -1307,3 +1307,47 @@ body:not(.is-electron) .win-controls { display: none !important; }
   font-size: 13px;
   line-height: 1.5;
 }
+
+/* ───────── Quick open (Ctrl+P) ───────── */
+.overlay.top { align-items: flex-start; padding-top: 12vh; }
+.quickopen-card {
+  width: min(620px, 92vw);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+#quickopen-input {
+  width: 100%;
+  padding: 9px 12px;
+  font-size: 14px;
+  color: var(--fg);
+  background: var(--bg-input);
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  outline: none;
+  box-sizing: border-box;
+}
+#quickopen-input:focus { border-color: var(--border-focus); }
+.quickopen-list { max-height: 46vh; overflow: auto; }
+.quickopen-item {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.quickopen-item:hover { background: var(--bg-hover); }
+.quickopen-item.active { background: var(--bg-active); }
+.qo-name { color: var(--fg); flex: 0 0 auto; }
+.qo-dir {
+  color: var(--fg-muted);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.quickopen-empty { padding: 12px; font-size: 12px; color: var(--fg-muted); }
