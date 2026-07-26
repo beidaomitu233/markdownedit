@@ -13,15 +13,12 @@
     activePaneId: null,
     // Feishu-style: always WYSIWYG (no click-to-source markdown)
     editorMode: 'wysiwyg',
-    theme: localStorage.getItem('md-theme') || 'dark',
+    theme: 'dark',
     // Content width as % of editor pane: 60 | 65 | 70
-    contentWidth: (() => {
-      const w = parseInt(localStorage.getItem('md-content-width') || '60', 10);
-      return [60, 65, 70].includes(w) ? w : 60;
-    })(),
+    contentWidth: 60,
     // File explorer hideable; outline: hover-reveal, pin to keep
-    sidebarCollapsed: localStorage.getItem('md-sidebar') === '1',
-    outlinePinned: localStorage.getItem('md-outline-pin') === '1',
+    sidebarCollapsed: false,
+    outlinePinned: false,
     outlineHover: false,
     suppressFs: false,
     outlineLeaveTimer: null,
@@ -29,7 +26,7 @@
     ws: null,
     searchTimer: null,
     outlineTimer: null,
-    autosave: localStorage.getItem('md-autosave') === '1',
+    autosave: false,
   };
 
   let paneSeq = 0;
@@ -162,9 +159,74 @@
     }, timeout);
   }
 
-  // ───────── Crash-recovery drafts (localStorage) ─────────
+  // ───────── Persistent state ─────────
+  /**
+   * Settings must NOT live in localStorage on the desktop: the server binds an
+   * ephemeral port, so the page origin changes every launch and web storage
+   * comes back empty. Desktop keeps them in userData via the main process and
+   * mirrors them in memory so reads stay synchronous; the browser build falls
+   * back to localStorage.
+   */
+  const store = (() => {
+    let mem = null;
+    let flushTimer = null;
+    const flush = () => {
+      clearTimeout(flushTimer);
+      flushTimer = setTimeout(() => {
+        window.desktop.prefsSave(mem).catch(() => {});
+      }, 250);
+    };
+    return {
+      async init() {
+        if (!isDesktopApp() || typeof window.desktop.prefsLoad !== 'function') return;
+        try {
+          mem = (await window.desktop.prefsLoad()) || {};
+        } catch {
+          mem = {};
+        }
+      },
+      getItem(key) {
+        if (mem) return Object.prototype.hasOwnProperty.call(mem, key) ? mem[key] : null;
+        try {
+          return localStorage.getItem(key);
+        } catch {
+          return null;
+        }
+      },
+      setItem(key, value) {
+        if (mem) {
+          mem[key] = String(value);
+          flush();
+          return;
+        }
+        try {
+          localStorage.setItem(key, String(value));
+        } catch {
+          /* quota — non-fatal for settings */
+        }
+      },
+      removeItem(key) {
+        if (mem) {
+          delete mem[key];
+          flush();
+          return;
+        }
+        try {
+          localStorage.removeItem(key);
+        } catch {
+          /* ignore */
+        }
+      },
+    };
+  })();
+
+  // ───────── Crash-recovery drafts ─────────
   function draftKey(docPath) {
     return `md-draft:${state.workspace || ''}:${docPath}`;
+  }
+
+  function useDesktopDrafts() {
+    return isDesktopApp() && typeof window.desktop.draftWrite === 'function';
   }
 
   function writeDraft(doc) {
@@ -172,18 +234,27 @@
     // Identity guard: a pending debounce may fire after the doc was closed or
     // deleted (its draft already cleared) — never resurrect it.
     if (state.docs.get(doc.path) !== doc) return;
-    if ((doc.content || '').length > 2 * 1024 * 1024) return;
+    if ((doc.content || '').length > 8 * 1024 * 1024) return;
+    const record = { content: doc.content, baseMtime: doc.mtime, savedAt: Date.now() };
+    if (useDesktopDrafts()) {
+      window.desktop.draftWrite(draftKey(doc.path), record).catch(() => {});
+      return;
+    }
     try {
-      localStorage.setItem(
-        draftKey(doc.path),
-        JSON.stringify({ content: doc.content, baseMtime: doc.mtime, savedAt: Date.now() })
-      );
+      localStorage.setItem(draftKey(doc.path), JSON.stringify(record));
     } catch {
       /* storage full — skip draft */
     }
   }
 
-  function readDraft(docPath) {
+  async function readDraft(docPath) {
+    if (useDesktopDrafts()) {
+      try {
+        return await window.desktop.draftRead(draftKey(docPath));
+      } catch {
+        return null;
+      }
+    }
     try {
       const raw = localStorage.getItem(draftKey(docPath));
       return raw ? JSON.parse(raw) : null;
@@ -193,8 +264,61 @@
   }
 
   function clearDraft(docPath) {
+    if (useDesktopDrafts()) {
+      window.desktop.draftDelete(draftKey(docPath)).catch(() => {});
+      return;
+    }
     try {
       localStorage.removeItem(draftKey(docPath));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /** All stored drafts as {key, content, …}, for post-rename key migration */
+  async function listDrafts() {
+    if (useDesktopDrafts()) {
+      try {
+        return await window.desktop.draftList();
+      } catch {
+        return [];
+      }
+    }
+    const out = [];
+    try {
+      for (const key of Object.keys(localStorage)) {
+        if (!key.startsWith('md-draft:')) continue;
+        try {
+          out.push({ key, ...JSON.parse(localStorage.getItem(key)) });
+        } catch {
+          /* skip */
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+    return out;
+  }
+
+  function writeDraftRaw(key, record) {
+    if (useDesktopDrafts()) {
+      window.desktop.draftWrite(key, record).catch(() => {});
+      return;
+    }
+    try {
+      localStorage.setItem(key, JSON.stringify(record));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function clearDraftRaw(key) {
+    if (useDesktopDrafts()) {
+      window.desktop.draftDelete(key).catch(() => {});
+      return;
+    }
+    try {
+      localStorage.removeItem(key);
     } catch {
       /* ignore */
     }
@@ -282,7 +406,7 @@
   function applyContentWidth(pct) {
     const w = [60, 65, 70].includes(Number(pct)) ? Number(pct) : 60;
     state.contentWidth = w;
-    localStorage.setItem('md-content-width', String(w));
+    store.setItem('md-content-width', String(w));
     document.documentElement.style.setProperty('--content-width-pct', w + '%');
     $$('.settings-width-btn').forEach((b) => {
       b.classList.toggle('active', Number(b.dataset.width) === w);
@@ -292,7 +416,7 @@
   function applyTheme(theme) {
     state.theme = theme;
     el.html.setAttribute('data-theme', theme);
-    localStorage.setItem('md-theme', theme);
+    store.setItem('md-theme', theme);
     const hljsLink = document.getElementById('hljs-theme');
     if (hljsLink) {
       hljsLink.href =
@@ -312,7 +436,7 @@
     // Keep WYSIWYG as primary Feishu-like experience; still allow sv via menu
     const next = mode === 'sv' ? 'sv' : 'wysiwyg';
     state.editorMode = next;
-    localStorage.setItem('md-mode', next);
+    store.setItem('md-mode', next);
     if (el.statusMode) el.statusMode.textContent = next.toUpperCase();
     for (const pane of state.panes) {
       if (pane.vditor) {
@@ -421,7 +545,7 @@
     state.expanded = new Set(
       state.tree.filter((n) => n.type === 'dir').slice(0, 10).map((n) => n.path)
     );
-    localStorage.setItem('md-last-workspace', data.root);
+    store.setItem('md-last-workspace', data.root);
     updateWorkspaceUI();
     renderTree();
     enableWorkspaceActions(true);
@@ -590,7 +714,7 @@
       state.outlinePinned = true;
       state.outlineHover = false;
     }
-    localStorage.setItem('md-outline-pin', state.outlinePinned ? '1' : '0');
+    store.setItem('md-outline-pin', state.outlinePinned ? '1' : '0');
     applyOutlineVisibility();
   }
 
@@ -1060,7 +1184,7 @@
         savedContent: file.content,
         mtime: file.mtime,
       };
-      const draft = readDraft(relPath);
+      const draft = await readDraft(relPath);
       if (draft && typeof draft.content === 'string' && draft.content !== file.content) {
         const restore = confirm(
           `检测到「${file.name}」有未保存的草稿（可能由上次异常退出产生）。\n\n` +
@@ -1609,18 +1733,12 @@
       const fromPane = markdownFromPane(pane);
       if (typeof fromPane === 'string') md = fromPane;
     }
-    const lines = md.split(/\r?\n/);
-    const items = [];
-    for (let i = 0; i < lines.length; i++) {
-      const m = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(lines[i]);
-      if (!m) continue;
-      items.push({ level: m[1].length, text: m[2].replace(/[*_`[~\]].*$/g, '').trim(), line: i + 1 });
-    }
+    const items = parseHeadings(md);
     if (!items.length) {
       el.outlineList.innerHTML = '<div class="outline-empty">—</div>';
       return;
     }
-    for (const item of items) {
+    items.forEach((item, idx) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `outline-item l${Math.min(item.level, 6)}`;
@@ -1629,29 +1747,58 @@
       btn.addEventListener('click', () => {
         $$('.outline-item', el.outlineList).forEach((n) => n.classList.remove('active'));
         btn.classList.add('active');
-        scrollToHeading(pane, item.text);
+        // by position, not by text — documents repeat headings
+        scrollToHeading(pane, idx);
       });
       el.outlineList.appendChild(btn);
-    }
+    });
   }
 
-  function scrollToHeading(pane, text) {
+  /**
+   * Headings in document order, skipping anything inside a fenced code block
+   * (a shell script full of `# comments` was filling the outline with noise)
+   * and any YAML front matter.
+   */
+  function parseHeadings(md) {
+    const lines = String(md || '').split(/\r?\n/);
+    const items = [];
+    let fence = null;
+    let i = 0;
+    if (lines[0] !== undefined && /^---\s*$/.test(lines[0])) {
+      i = 1;
+      while (i < lines.length && !/^(---|\.\.\.)\s*$/.test(lines[i])) i++;
+      i++;
+    }
+    for (; i < lines.length; i++) {
+      const line = lines[i];
+      const fenceMatch = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+      if (fenceMatch) {
+        const marker = fenceMatch[1][0];
+        if (!fence) fence = { marker, len: fenceMatch[1].length };
+        else if (marker === fence.marker && fenceMatch[1].length >= fence.len) fence = null;
+        continue;
+      }
+      if (fence) continue;
+      const m = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+      if (!m) continue;
+      const text = m[2]
+        .replace(/`([^`]*)`/g, '$1')
+        .replace(/\*\*([^*]*)\*\*/g, '$1')
+        .replace(/\*([^*]*)\*/g, '$1')
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+        .trim();
+      if (text) items.push({ level: m[1].length, text, line: i + 1 });
+    }
+    return items;
+  }
+
+  /** Scroll to the Nth rendered heading — matching by text jumps to the wrong
+   *  one whenever a document repeats a heading (e.g. several "示例"). */
+  function scrollToHeading(pane, index) {
     if (!pane || !pane.host) return;
-    const root = pane.host;
-    const headings = root.querySelectorAll('h1,h2,h3,h4,h5,h6');
-    for (const h of headings) {
-      if ((h.textContent || '').trim() === text.trim()) {
-        h.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        return;
-      }
-    }
-    const nodes = root.querySelectorAll('.vditor-ir__node, [data-type]');
-    for (const n of nodes) {
-      if ((n.textContent || '').includes(text)) {
-        n.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        return;
-      }
-    }
+    const headings = pane.host.querySelectorAll('h1,h2,h3,h4,h5,h6');
+    const target = headings[index];
+    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   function toggleOutlinePanel() {
@@ -1848,21 +1995,6 @@
           doc.name = np.includes('/') ? np.slice(np.lastIndexOf('/') + 1) : np;
           state.docs.set(np, doc);
         }
-        // Drafts are keyed by path too, and the ones that matter most belong to
-        // files that are NOT open (crash leftovers) — migrate by key prefix.
-        const prefix = `md-draft:${state.workspace || ''}:`;
-        for (const storeKey of Object.keys(localStorage)) {
-          if (!storeKey.startsWith(prefix)) continue;
-          const np = moved(storeKey.slice(prefix.length));
-          if (!np) continue;
-          const value = localStorage.getItem(storeKey);
-          try {
-            localStorage.removeItem(storeKey);
-            localStorage.setItem(prefix + np, value);
-          } catch {
-            /* ignore */
-          }
-        }
         for (const pane of state.panes) {
           pane.tabs = pane.tabs.map((t) => moved(t) || t);
           if (pane.activePath) pane.activePath = moved(pane.activePath) || pane.activePath;
@@ -1881,6 +2013,24 @@
           (p.activePath === node.path || p.activePath.startsWith(node.path + '/'))
       );
       remap(node.path, res.path);
+
+      // Drafts are keyed by path too, and the ones that matter most belong to
+      // files that are NOT open (crash leftovers) — migrate them by key prefix.
+      const prefix = `md-draft:${state.workspace || ''}:`;
+      for (const rec of await listDrafts()) {
+        if (!rec.key || !rec.key.startsWith(prefix)) continue;
+        const oldRel = rec.key.slice(prefix.length);
+        const np = (() => {
+          if (oldRel === node.path) return res.path;
+          if (oldRel.startsWith(node.path + '/')) return res.path + oldRel.slice(node.path.length);
+          return null;
+        })();
+        if (!np) continue;
+        const { key, ...record } = rec;
+        clearDraftRaw(key);
+        writeDraftRaw(prefix + np, record);
+      }
+
       // Rebuild editors for moved docs so image srcs resolve against the new dir
       for (const pane of affected) {
         const doc = state.docs.get(pane.activePath);
@@ -1999,7 +2149,7 @@
     }
 
     el.folderModal.hidden = false;
-    el.folderPathInput.value = state.workspace || localStorage.getItem('md-last-workspace') || '';
+    el.folderPathInput.value = state.workspace || store.getItem('md-last-workspace') || '';
     try {
       const { drives } = await api('/api/drives');
       el.driveList.innerHTML = '';
@@ -2089,7 +2239,7 @@
 
   function toggleSidebar() {
     state.sidebarCollapsed = !state.sidebarCollapsed;
-    localStorage.setItem('md-sidebar', state.sidebarCollapsed ? '1' : '0');
+    store.setItem('md-sidebar', state.sidebarCollapsed ? '1' : '0');
     applyChromeVisibility();
   }
 
@@ -2108,14 +2258,14 @@
       const left = panel.getBoundingClientRect().left;
       const w = Math.min(maxW, Math.max(minW, e.clientX - left));
       document.documentElement.style.setProperty(cssVar, w + 'px');
-      localStorage.setItem(storageKey, String(w));
+      store.setItem(storageKey, String(w));
     });
     window.addEventListener('mouseup', () => {
       if (!dragging) return;
       dragging = false;
       resizer.classList.remove('dragging');
     });
-    const saved = localStorage.getItem(storageKey);
+    const saved = store.getItem(storageKey);
     if (saved) document.documentElement.style.setProperty(cssVar, saved + 'px');
   }
 
@@ -2500,7 +2650,7 @@
       autosaveCheck.checked = state.autosave;
       autosaveCheck.addEventListener('change', () => {
         state.autosave = autosaveCheck.checked;
-        localStorage.setItem('md-autosave', state.autosave ? '1' : '0');
+        store.setItem('md-autosave', state.autosave ? '1' : '0');
         showToast(state.autosave ? '已开启自动保存' : '已关闭自动保存');
       });
     }
@@ -2618,6 +2768,24 @@
         openQuickOpen();
         return;
       }
+      // Chromium closes the whole window on Ctrl+W — take it over for tabs
+      if (mod && e.key.toLowerCase() === 'w') {
+        e.preventDefault();
+        const pane = getActivePane();
+        if (pane && pane.activePath) closeTab(pane, pane.activePath);
+        return;
+      }
+      if (mod && e.key === 'Tab') {
+        e.preventDefault();
+        const pane = getActivePane();
+        if (pane && pane.tabs.length > 1) {
+          const at = pane.tabs.indexOf(pane.activePath);
+          const step = e.shiftKey ? -1 : 1;
+          const next = (at + step + pane.tabs.length) % pane.tabs.length;
+          activateTab(pane, pane.tabs[next]);
+        }
+        return;
+      }
       if (mod && e.key.toLowerCase() === 's') {
         e.preventDefault();
         saveActive();
@@ -2679,10 +2847,22 @@
     });
   }
 
+  /** Pull persisted settings into state. Must run after store.init(). */
+  function loadSettings() {
+    state.theme = store.getItem('md-theme') === 'light' ? 'light' : 'dark';
+    const w = parseInt(store.getItem('md-content-width') || '60', 10);
+    state.contentWidth = [60, 65, 70].includes(w) ? w : 60;
+    state.sidebarCollapsed = store.getItem('md-sidebar') === '1';
+    state.outlinePinned = store.getItem('md-outline-pin') === '1';
+    state.autosave = store.getItem('md-autosave') === '1';
+  }
+
   // ───────── Init ─────────
   async function init() {
+    await store.init();
+    loadSettings();
     // Clear legacy IR preference — product is Feishu-style WYSIWYG
-    localStorage.removeItem('md-mode');
+    store.removeItem('md-mode');
     state.editorMode = 'wysiwyg';
     applyContentWidth(state.contentWidth);
     applyTheme(state.theme);
@@ -2773,7 +2953,7 @@
     el.panes.hidden = true;
     updateOutline();
 
-    const last = localStorage.getItem('md-last-workspace');
+    const last = store.getItem('md-last-workspace');
     if (last) {
       try {
         await openWorkspace(last);

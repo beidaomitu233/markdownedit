@@ -1,6 +1,7 @@
 const { app, BrowserWindow, dialog, shell, Menu, ipcMain } = require('electron');
 const path = require('path');
 const fsp = require('fs/promises');
+const crypto = require('crypto');
 
 const { startServer, stopServer, getWorkspaceRoot } = require('../server/index.js');
 
@@ -363,6 +364,87 @@ ipcMain.handle('desktop:trash', async (_event, absPath) => {
   }
   await shell.trashItem(target);
   return true;
+});
+
+/**
+ * Persistent renderer state.
+ *
+ * It cannot live in localStorage: the server binds an ephemeral port, so the
+ * page origin (http://127.0.0.1:<random>) changes on every launch and the web
+ * storage that comes with it starts empty each time. Settings would silently
+ * reset and crash-recovery drafts would be gone exactly when they are needed.
+ */
+const PREFS_FILE = () => path.join(app.getPath('userData'), 'prefs.json');
+const DRAFT_DIR = () => path.join(app.getPath('userData'), 'drafts');
+
+const draftFileName = (key) =>
+  `${crypto.createHash('sha1').update(String(key)).digest('hex')}.json`;
+
+async function writeFileAtomic(file, data) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  await fsp.writeFile(tmp, data, 'utf8');
+  await fsp.rename(tmp, file);
+}
+
+ipcMain.handle('desktop:prefsLoad', async () => {
+  try {
+    return JSON.parse(await fsp.readFile(PREFS_FILE(), 'utf8'));
+  } catch {
+    return {};
+  }
+});
+
+ipcMain.handle('desktop:prefsSave', async (_event, obj) => {
+  if (!obj || typeof obj !== 'object') return false;
+  await fsp.mkdir(path.dirname(PREFS_FILE()), { recursive: true });
+  await writeFileAtomic(PREFS_FILE(), JSON.stringify(obj, null, 2));
+  return true;
+});
+
+ipcMain.handle('desktop:draftWrite', async (_event, { key, record } = {}) => {
+  if (!key || !record) return false;
+  await fsp.mkdir(DRAFT_DIR(), { recursive: true });
+  await writeFileAtomic(
+    path.join(DRAFT_DIR(), draftFileName(key)),
+    JSON.stringify({ key, ...record })
+  );
+  return true;
+});
+
+ipcMain.handle('desktop:draftRead', async (_event, key) => {
+  if (!key) return null;
+  try {
+    return JSON.parse(await fsp.readFile(path.join(DRAFT_DIR(), draftFileName(key)), 'utf8'));
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle('desktop:draftDelete', async (_event, key) => {
+  if (!key) return false;
+  await fsp.unlink(path.join(DRAFT_DIR(), draftFileName(key))).catch(() => {});
+  return true;
+});
+
+/** Every stored draft, so the renderer can migrate keys after a rename */
+ipcMain.handle('desktop:draftList', async () => {
+  let names;
+  try {
+    names = await fsp.readdir(DRAFT_DIR());
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    try {
+      const rec = JSON.parse(await fsp.readFile(path.join(DRAFT_DIR(), name), 'utf8'));
+      if (rec && rec.key) out.push(rec);
+    } catch {
+      /* skip unreadable draft */
+    }
+  }
+  return out;
 });
 
 /** Save arbitrary content to a user-chosen path. Returns null if cancelled. */

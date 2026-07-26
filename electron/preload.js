@@ -7,6 +7,14 @@ contextBridge.exposeInMainWorld('desktop', {
   trashItem: (absPath) => ipcRenderer.invoke('desktop:trash', absPath),
   saveAs: (opts) => ipcRenderer.invoke('desktop:saveAs', opts),
   exportPdf: (opts) => ipcRenderer.invoke('desktop:exportPdf', opts),
+  // Persistent state lives in userData, not localStorage — the server port
+  // (and therefore the page origin) is different on every launch.
+  prefsLoad: () => ipcRenderer.invoke('desktop:prefsLoad'),
+  prefsSave: (obj) => ipcRenderer.invoke('desktop:prefsSave', obj),
+  draftWrite: (key, record) => ipcRenderer.invoke('desktop:draftWrite', { key, record }),
+  draftRead: (key) => ipcRenderer.invoke('desktop:draftRead', key),
+  draftDelete: (key) => ipcRenderer.invoke('desktop:draftDelete', key),
+  draftList: () => ipcRenderer.invoke('desktop:draftList'),
   // Quit handshakes carry a generation id so a late reply from a timed-out
   // round is never mistaken for the answer to the current one.
   onQueryDirty: (callback) => {
