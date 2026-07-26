@@ -24,6 +24,14 @@
 - [x] **P0-10 渲染 XSS 与导航**：`sanitize:false` 使 md 内原始脚本在应用上下文执行（可调用本地 API）；未拦 `will-navigate`，点链接可能整窗跳走。
   实现时改了方案：**保留 `sanitize:false`**（开启会破坏原始 HTML 的往返保真，与"完美兼容 markdown"冲突），改用服务端下发的 CSP 响应头 `script-src 'self' + vditor 图标资源 sha256`（启动时按实际文件计算，升级依赖不会失效）来阻断脚本执行；另加 `will-navigate` 按解析后的 origin 比对拦截。
 
+### P0 新增（后续发现，已实证）
+
+- [x] **P0-11 设置与草稿每次启动都被清空**：服务端 `port: 0` 随机端口 → 页面 origin 每次不同 → localStorage 每次都是空的。主题、内容宽度、"上次工作区"从未真正保存过；崩溃草稿更是恰好在重启这唯一需要它的场景下必然丢失。已迁到主进程 userData（`prefs.json` + `drafts/` 每文档一文件，原子写）。跨两次真实启动（不同端口）实测设置存活。
+- [ ] **P0-12 崩溃草稿跨重启恢复未跑通**：IPC 层直接调用正常，设置类持久化已验证，但完整「编辑→硬杀→重启→恢复」链路后草稿目录为空。疑点之一：`openFile` 用原生 `confirm()` 做恢复提示会阻塞渲染进程。**修好前不要依赖崩溃恢复。**
+- [ ] **P0-13 裸 HTML 表格被 lute 截断（数据丢失）**：跨空行的 `<table>` 往返后丢失内容且不幂等（实测 145 → 106 字符，`<tr>` 与 `</table>` 被删、尾部段落被吞）。正是飞书/Notion 导出的含合并单元格文档的形状——打开、敲一个字、保存即永久丢失。
+  方案：打开 `.md` 时廉价预筛（行首 `<` 的裸 HTML 块）→ 命中才跑一次往返检查 → 有损则不进 WYSIWYG，改纯文本模式打开并说明原因。详见 [docs/block-syntax.md](docs/block-syntax.md)。
+- [ ] **P0-14 导出代码污染实时页面主题**：`Vditor.highlightRender/mathRender` 会往当前页面 `<head>` 注入 `<link>`，导出一次后深色模式下编辑器代码块变成浅色主题且不可逆。需在导出前后保存/恢复 `#vditorHljsStyle` 的 href。
+
 ## P1 — 高频功能补齐（主流编辑器标配）
 
 ### 编辑核心
@@ -74,7 +82,11 @@
 - [ ] `app.js`（~2000 行单文件）拆模块：tree / panes / editor / search / outline / settings
 - [ ] electron-log 错误落盘
 - [ ] electron-updater 自动更新
-- [ ] **长期决策**：Vditor 决定编辑体验上限（undo/表格/中文 IME/格式保真）；若对标 Typora 手感，中期评估 ProseMirror 系（Milkdown/Tiptap）
+- [ ] **长期决策（已调研完毕）**：见 [docs/block-syntax.md](docs/block-syntax.md)。
+  结论：飞书式富组件的**落盘语法已定案**（自定义围栏块 + 生态既有标准，全部经真实 lute 引擎往返实测）；
+  编辑器内可用 vditor `customRenders` 拿到约 8 成组件能力，但拿不到真正的块模型（lute 无反向 JS 渲染器）。
+  中期若要真正的块编辑，推荐迁移 Milkdown（ProseMirror + remark）+ esbuild 一次性打包。
+  零风险第一步：把编辑器抽成 `createKernel()` 适配接口，先用现有 Vditor 实现。
 
 ## 版本节奏
 
