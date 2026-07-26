@@ -1,10 +1,26 @@
+# 依赖
 node_modules/
-.DS_Store
-*.log
-.env
-.idea/
-.vscode/
+
+# 打包产物（electron-builder 输出在 release/）
 release/
 dist/
 *.exe
+
+# 工具缓存
+.eslintcache
+
+# 本地环境与日志
+.env
+*.log
+
+# 编辑器 / 操作系统
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# 代理用的 git worktree 建在仓库内，不能被当成源码
+.claude/worktrees/
+
+# build/ 是 electron-builder 的资源目录，里面的东西要进版本库
 !build/**

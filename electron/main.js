@@ -42,6 +42,10 @@ function createMenu() {
               click: () => mainWindow?.webContents.send('desktop:command', 'export-pdf'),
             },
             {
+              label: 'Word (.docx)…',
+              click: () => mainWindow?.webContents.send('desktop:command', 'export-docx'),
+            },
+            {
               label: 'HTML（单文件）…',
               click: () => mainWindow?.webContents.send('desktop:command', 'export-html'),
             },
@@ -65,14 +69,27 @@ function createMenu() {
         { role: 'copy', label: '复制' },
         { role: 'paste', label: '粘贴' },
         { role: 'selectAll', label: '全选' },
+        { type: 'separator' },
+        {
+          label: '查找…',
+          accelerator: 'CmdOrCtrl+F',
+          click: () => mainWindow?.webContents.send('desktop:command', 'find'),
+        },
+        {
+          label: '替换…',
+          accelerator: 'CmdOrCtrl+H',
+          click: () => mainWindow?.webContents.send('desktop:command', 'replace'),
+        },
       ],
     },
     {
       label: '视图',
       submenu: [
         {
-          label: '资源管理器',
-          accelerator: 'CmdOrCtrl+B',
+          // No accelerator on purpose: Ctrl+B has to reach the renderer, which
+          // routes it to 加粗 while the caret is in the editor and to the
+          // explorer otherwise. A menu accelerator would swallow it first.
+          label: '资源管理器 (Ctrl+B)',
           click: () => mainWindow?.webContents.send('desktop:command', 'toggle-sidebar'),
         },
         {
@@ -503,6 +520,26 @@ ipcMain.handle('desktop:exportPdf', async (_event, opts) => {
     }
     fsp.unlink(tmpFile).catch(() => {});
   }
+});
+
+/**
+ * Write the renderer's document model out as a real .docx (OOXML) package.
+ * The docx builder is required lazily: it drags in a zip writer and an XML
+ * layer that nothing else needs, and export is a rare action.
+ */
+ipcMain.handle('desktop:exportDocx', async (_event, opts) => {
+  const { model, defaultName } = opts || {};
+  if (!model || !Array.isArray(model.blocks)) throw new Error('文档内容为空');
+  const res = await dialog.showSaveDialog(mainWindow || undefined, {
+    title: '导出 Word',
+    defaultPath: defaultName || 'export.docx',
+    filters: [{ name: 'Word 文档', extensions: ['docx'] }],
+  });
+  if (res.canceled || !res.filePath) return null;
+
+  const { buildDocxBuffer } = require('./docx-export.js');
+  await fsp.writeFile(res.filePath, await buildDocxBuffer(model));
+  return res.filePath;
 });
 
 ipcMain.handle('window:minimize', () => {

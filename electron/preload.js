@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('desktop', {
   trashItem: (absPath) => ipcRenderer.invoke('desktop:trash', absPath),
   saveAs: (opts) => ipcRenderer.invoke('desktop:saveAs', opts),
   exportPdf: (opts) => ipcRenderer.invoke('desktop:exportPdf', opts),
+  exportDocx: (opts) => ipcRenderer.invoke('desktop:exportDocx', opts),
   // Persistent state lives in userData, not localStorage — the server port
   // (and therefore the page origin) is different on every launch.
   prefsLoad: () => ipcRenderer.invoke('desktop:prefsLoad'),

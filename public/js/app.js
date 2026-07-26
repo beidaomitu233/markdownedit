@@ -27,6 +27,10 @@
     searchTimer: null,
     outlineTimer: null,
     autosave: false,
+    // Restore tabs / splits / scroll on next launch (settings toggle)
+    sessionRestore: true,
+    // path → scrollTop, kept live so a tab switch does not lose the offset
+    scroll: new Map(),
   };
 
   let paneSeq = 0;
@@ -58,6 +62,10 @@
     promptModal: $('#prompt-modal'),
     promptTitle: $('#prompt-title'),
     promptInput: $('#prompt-input'),
+    draftModal: $('#draft-modal'),
+    draftLead: $('#draft-lead'),
+    draftMeta: $('#draft-meta'),
+    draftPreview: $('#draft-preview'),
     btnSave: $('#btn-save'),
     btnNewFile: $('#btn-new-file'),
     btnNewFolder: $('#btn-new-folder'),
@@ -76,6 +84,14 @@
     searchMeta: $('#search-meta'),
     searchResults: $('#search-results'),
     topChrome: $('#top-chrome'),
+    findPanel: $('#find-panel'),
+    findInput: $('#find-input'),
+    findCount: $('#find-count'),
+    findReplaceRow: $('#find-replace-row'),
+    findReplaceInput: $('#find-replace-input'),
+    findCase: $('#find-case'),
+    findWord: $('#find-word'),
+    findRegex: $('#find-regex'),
   };
 
   // ───────── Utils ─────────
@@ -217,10 +233,27 @@
           /* ignore */
         }
       },
+      /**
+       * Write pending changes without waiting out the debounce. Used on the
+       * quit path, where the window can be destroyed before the timer fires.
+       * The browser build writes through synchronously, so it is a no-op there.
+       */
+      flushNow() {
+        if (!mem) return Promise.resolve();
+        clearTimeout(flushTimer);
+        return window.desktop.prefsSave(mem).catch(() => {});
+      },
     };
   })();
 
   // ───────── Crash-recovery drafts ─────────
+  // Idle debounce keeps the common case cheap; the ceiling is what makes the
+  // draft a crash guarantee. Without it every keystroke rescheduled the timer,
+  // so a fast typist never stopped long enough for anything to reach disk and a
+  // crash mid-paragraph lost the whole paragraph.
+  const DRAFT_IDLE_MS = 800;
+  const DRAFT_MAX_WAIT_MS = 2000;
+
   function draftKey(docPath) {
     return `md-draft:${state.workspace || ''}:${docPath}`;
   }
@@ -230,7 +263,11 @@
   }
 
   function writeDraft(doc) {
-    if (!doc || !isDirty(doc)) return;
+    if (!doc) return;
+    // The ceiling is per burst of edits: once something reached disk the next
+    // burst gets a fresh window.
+    doc.draftDeadline = 0;
+    if (!isDirty(doc)) return;
     // Identity guard: a pending debounce may fire after the doc was closed or
     // deleted (its draft already cleared) — never resurrect it.
     if (state.docs.get(doc.path) !== doc) return;
@@ -322,6 +359,107 @@
     } catch {
       /* ignore */
     }
+  }
+
+  /**
+   * Recovery prompt for a crash draft. Resolves to 'restore' | 'later' | 'discard'.
+   *
+   * Deliberately NOT confirm(): a native dialog freezes the entire renderer
+   * (blank editor, no repaint, no IPC) until it is answered, and its cancel
+   * branch — which is also what Esc, a mis-click or an automatically dismissed
+   * dialog produces — used to delete the only surviving copy of the unsaved
+   * work. Here nothing is deleted unless the user explicitly asks for it.
+   */
+  let draftPromptQueue = Promise.resolve();
+
+  function askDraftRecovery(doc, draft, diskContent) {
+    const run = () =>
+      new Promise((resolve) => {
+        const okBtn = $('#draft-restore');
+        const laterBtn = $('#draft-later');
+        const discardBtn = $('#draft-discard');
+        const lines = (s) => String(s || '').split('\n').length;
+        const when = draft.savedAt ? new Date(draft.savedAt) : null;
+
+        el.draftLead.textContent =
+          `「${doc.name}」有一份未保存的草稿，可能来自上次崩溃或异常退出。`;
+        el.draftMeta.textContent =
+          `草稿时间：${when && !isNaN(when) ? when.toLocaleString('zh-CN') : '未知'} · ` +
+          `草稿 ${lines(draft.content)} 行，磁盘 ${lines(diskContent)} 行`;
+        // textContent, never innerHTML — the preview is arbitrary file content
+        const preview = String(draft.content || '');
+        el.draftPreview.textContent =
+          preview.length > 4000 ? preview.slice(0, 4000) + '\n…（已截断）' : preview;
+        el.draftModal.hidden = false;
+        okBtn.focus();
+
+        const cleanup = (choice) => {
+          el.draftModal.hidden = true;
+          okBtn.removeEventListener('click', onOk);
+          laterBtn.removeEventListener('click', onLater);
+          discardBtn.removeEventListener('click', onDiscard);
+          el.draftModal.removeEventListener('mousedown', onBackdrop);
+          document.removeEventListener('keydown', onKey, true);
+          resolve(choice);
+        };
+        const onOk = () => cleanup('restore');
+        const onLater = () => cleanup('later');
+        const onDiscard = () => cleanup('discard');
+        // Esc / backdrop must be the harmless answer, never the destructive one
+        const onBackdrop = (e) => {
+          if (e.target === el.draftModal) cleanup('later');
+        };
+        const onKey = (e) => {
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            cleanup('later');
+          }
+        };
+        okBtn.addEventListener('click', onOk);
+        laterBtn.addEventListener('click', onLater);
+        discardBtn.addEventListener('click', onDiscard);
+        el.draftModal.addEventListener('mousedown', onBackdrop);
+        document.addEventListener('keydown', onKey, true);
+      });
+    // One modal, possibly several drafts (multi-file restore): queue them.
+    const next = draftPromptQueue.then(run, run);
+    draftPromptQueue = next.catch(() => {});
+    return next;
+  }
+
+  /** Offer to restore a crash draft for an already-mounted doc. */
+  async function offerDraftRestore(doc, draft) {
+    const diskContent = doc.savedContent;
+    const choice = await askDraftRecovery(doc, draft, diskContent);
+    // The tab may have been closed (and its draft cleared) while the prompt
+    // was up — acting on a detached doc would resurrect it.
+    if (state.docs.get(doc.path) !== doc) return;
+    if (choice === 'discard') {
+      clearDraft(doc.path);
+      showToast(`已丢弃「${doc.name}」的草稿`, 'info');
+      return;
+    }
+    if (choice !== 'restore') {
+      showToast(`已保留「${doc.name}」的草稿，下次打开仍可恢复`, 'info');
+      return;
+    }
+    doc.content = draft.content;
+    // Remount rather than setValue(): the editor may still be booting, and
+    // initVditor is the one path known to load content safely.
+    let owner = null;
+    for (const pane of state.panes) {
+      if (pane.activePath !== doc.path) continue;
+      initVditor(pane, doc.content);
+      owner = owner || pane;
+    }
+    if (owner) doc.editedInPaneId = owner.id;
+    const active = getActiveDoc();
+    el.btnSave.disabled = !active || !isDirty(active);
+    renderAllTabs();
+    renderTree();
+    updateStatus();
+    updateOutline();
+    showToast(`已恢复「${doc.name}」的草稿，按 Ctrl+S 写入文件`, 'success', 5000);
   }
 
   /**
@@ -549,6 +687,34 @@
     updateWorkspaceUI();
     renderTree();
     enableWorkspaceActions(true);
+    announcePendingDrafts();
+  }
+
+  /**
+   * A crash draft is only discoverable by reopening the exact file, which is a
+   * poor bet right after a crash — say what is still pending as soon as the
+   * workspace is back.
+   */
+  async function announcePendingDrafts() {
+    const prefix = `md-draft:${state.workspace || ''}:`;
+    let paths = [];
+    try {
+      paths = (await listDrafts())
+        .map((rec) => (rec && typeof rec.key === 'string' ? rec.key : ''))
+        .filter((key) => key.startsWith(prefix))
+        .map((key) => key.slice(prefix.length));
+    } catch {
+      return;
+    }
+    if (!paths.length) return;
+    showToast(
+      `检测到 ${paths.length} 个文件有未保存的草稿：` +
+        paths.slice(0, 3).join('、') +
+        (paths.length > 3 ? ' 等' : '') +
+        '，打开对应文件即可恢复',
+      'warn',
+      8000
+    );
   }
 
   async function refreshTree() {
@@ -967,6 +1133,13 @@
     updateOutline();
     updateStatus();
     renderTree();
+    // The find panel targets the active document. Re-scan when that changed
+    // (not on every click into a pane — getValue() is a full serialization),
+    // and never scroll: switching tabs must not yank the view to a match.
+    const live = getPane(paneId);
+    if (docFind.open && (docFind.paneId !== paneId || docFind.path !== (live && live.activePath))) {
+      refreshFind({ index: 0 });
+    }
   }
 
   function mountPanesDOM() {
@@ -1005,6 +1178,9 @@
       const host = document.createElement('div');
       host.className = 'vditor-host';
       host.id = `vditor-${pane.id}`;
+      // Reading position is part of the session; the host is the scroller for
+      // vditor (plain files scroll inside their own textarea — see below).
+      host.addEventListener('scroll', () => onPaneScroll(pane), { passive: true });
 
       root.appendChild(tabs);
       root.appendChild(toolbar);
@@ -1161,6 +1337,41 @@
     for (const pane of state.panes) flushPane(pane);
   }
 
+  /**
+   * Load a document into the shared buffer, once per path, including the
+   * crash-draft prompt. Split out of openFile so session restore goes through
+   * exactly the same door: a restored tab must still offer its draft.
+   */
+  async function ensureDoc(relPath) {
+    const existing = state.docs.get(relPath);
+    if (existing) return existing;
+    const file = await api(`/api/file?path=${encodeURIComponent(relPath)}`);
+    const doc = {
+      path: file.path,
+      name: file.name,
+      content: file.content,
+      savedContent: file.content,
+      mtime: file.mtime,
+    };
+    state.docs.set(relPath, doc);
+    // Crash draft: mount the document first, then offer recovery. Blocking the
+    // open on the prompt left the editor blank — and with a native confirm()
+    // it froze the whole renderer while the answer was pending.
+    readDraft(relPath)
+      .then((draft) => {
+        if (!draft || typeof draft.content !== 'string') return;
+        if (draft.content === doc.savedContent) {
+          // Nothing left to recover — the file caught up with the draft.
+          clearDraft(relPath);
+          return;
+        }
+        if (state.docs.get(relPath) !== doc) return;
+        return offerDraftRestore(doc, draft);
+      })
+      .catch(() => {});
+    return doc;
+  }
+
   async function openFile(relPath, { paneId, side } = {}) {
     let pane = paneId ? getPane(paneId) : getActivePane();
     if (side) {
@@ -1175,28 +1386,8 @@
     }
     if (!pane) return;
 
-    if (!state.docs.has(relPath)) {
-      const file = await api(`/api/file?path=${encodeURIComponent(relPath)}`);
-      const doc = {
-        path: file.path,
-        name: file.name,
-        content: file.content,
-        savedContent: file.content,
-        mtime: file.mtime,
-      };
-      const draft = await readDraft(relPath);
-      if (draft && typeof draft.content === 'string' && draft.content !== file.content) {
-        const restore = confirm(
-          `检测到「${file.name}」有未保存的草稿（可能由上次异常退出产生）。\n\n` +
-            '确定 = 恢复草稿内容（之后 Ctrl+S 写入文件）\n' +
-            '取消 = 丢弃草稿，使用磁盘内容'
-        );
-        if (restore) doc.content = draft.content;
-        else clearDraft(relPath);
-      }
-      state.docs.set(relPath, doc);
-    }
-    const doc = state.docs.get(relPath);
+    // ensureDoc also schedules the (non-blocking) crash-draft prompt
+    const doc = await ensureDoc(relPath);
     if (!pane.tabs.includes(relPath)) pane.tabs.push(relPath);
     pane.activePath = relPath;
     expandParents(relPath);
@@ -1271,6 +1462,185 @@
     renderTree();
   }
 
+  // ───────── Session (tabs / splits / scroll across restarts) ─────────
+  const SESSION_KEY = 'md-session';
+  const SESSION_MAX_TABS = 40;
+  // Same ceiling createPane enforces — a hand-edited snapshot must not exceed it
+  const MAX_PANES = 3;
+
+  let sessionTimer = null;
+  let lastSessionJson = '';
+  // Nothing may be written before the restore attempt finishes, otherwise the
+  // empty startup state would overwrite the snapshot we are about to read.
+  let sessionRestoring = true;
+
+  /** Pane shape as created by createPane — kept in one place for restore */
+  function makePane(tabs, activePath) {
+    return {
+      id: `pane-${++paneSeq}`,
+      tabs,
+      activePath,
+      vditor: null,
+      root: null,
+      host: null,
+    };
+  }
+
+  /** The element that actually scrolls: the textarea for plain files, else the host */
+  function paneScrollEl(pane) {
+    if (!pane) return null;
+    return pane.plainEl || pane.host || null;
+  }
+
+  function rememberScroll(pane) {
+    if (!pane || !pane.activePath) return;
+    const target = paneScrollEl(pane);
+    if (!target) return;
+    state.scroll.set(pane.activePath, Math.round(target.scrollTop));
+  }
+
+  function onPaneScroll(pane) {
+    rememberScroll(pane);
+    scheduleSessionSave();
+  }
+
+  function scheduleSessionSave() {
+    if (sessionRestoring || !state.sessionRestore) return;
+    clearTimeout(sessionTimer);
+    sessionTimer = setTimeout(saveSessionNow, 1200);
+  }
+
+  /**
+   * Persist the layout. Called on a debounce from updateStatus (every tab /
+   * pane / activation change funnels through it) and once more on the quit
+   * path. The snapshot is diffed against the last one, so typing — which also
+   * calls updateStatus — never causes a write.
+   */
+  function saveSessionNow() {
+    clearTimeout(sessionTimer);
+    if (sessionRestoring || !state.sessionRestore || !state.workspace) return;
+    for (const pane of state.panes) rememberScroll(pane);
+    const live = state.panes.filter((p) => p.tabs.length);
+    const activeIdx = live.findIndex((p) => p.id === state.activePaneId);
+    const scroll = {};
+    const snap = {
+      v: 1,
+      workspace: state.workspace,
+      activePane: activeIdx < 0 ? 0 : activeIdx,
+      panes: live.map((p) => {
+        const tabs = p.tabs.slice(0, SESSION_MAX_TABS);
+        for (const t of tabs) {
+          const top = state.scroll.get(t);
+          // Only offsets of tabs that survive into the snapshot — otherwise the
+          // map grows with every file ever opened.
+          if (top) scroll[t] = top;
+        }
+        return { tabs, active: tabs.includes(p.activePath) ? p.activePath : null };
+      }),
+      scroll,
+    };
+    const json = JSON.stringify(snap);
+    if (json === lastSessionJson) return;
+    lastSessionJson = json;
+    store.setItem(SESSION_KEY, json);
+  }
+
+  function readSessionSnapshot() {
+    try {
+      const raw = store.getItem(SESSION_KEY);
+      const snap = raw ? JSON.parse(raw) : null;
+      return snap && typeof snap === 'object' && Array.isArray(snap.panes) ? snap : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Rebuild last session's tabs and splits. Runs after openWorkspace because
+   * every stored path is workspace-relative. Anything that cannot be loaded
+   * (deleted, renamed, unreadable) is dropped silently — startup must never
+   * stall or alert over a stale snapshot.
+   */
+  async function restoreSession() {
+    if (!state.sessionRestore || !state.workspace) return;
+    const snap = readSessionSnapshot();
+    // A snapshot belongs to one workspace; opening another folder starts fresh.
+    if (!snap || snap.workspace !== state.workspace) return;
+
+    const loaded = [];
+    const restored = [];
+    for (const spec of snap.panes.slice(0, MAX_PANES)) {
+      const wanted = Array.isArray(spec && spec.tabs) ? spec.tabs : [];
+      const tabs = [];
+      for (const p of wanted.slice(0, SESSION_MAX_TABS)) {
+        if (typeof p !== 'string' || !p || tabs.includes(p)) continue;
+        try {
+          await ensureDoc(p);
+        } catch {
+          continue; // gone from disk — just leave it out
+        }
+        loaded.push(p);
+        tabs.push(p);
+      }
+      if (!tabs.length) continue;
+      const active = tabs.includes(spec.active) ? spec.active : tabs[tabs.length - 1];
+      restored.push(makePane(tabs, active));
+    }
+    if (!restored.length) return;
+    // Loading is async (and may sit on a draft prompt): if the user opened
+    // something in the meantime, their action wins over the old session.
+    if (state.panes.some((p) => p.tabs.length)) return;
+
+    const referenced = new Set(restored.flatMap((p) => p.tabs));
+    for (const p of loaded) {
+      if (!referenced.has(p)) state.docs.delete(p);
+    }
+
+    for (const pane of state.panes) destroyPaneEditor(pane);
+    state.panes = restored;
+    state.activePaneId = (restored[Number(snap.activePane)] || restored[0]).id;
+
+    const stored = snap.scroll && typeof snap.scroll === 'object' ? snap.scroll : {};
+    for (const [p, top] of Object.entries(stored)) {
+      const n = Number(top);
+      if (referenced.has(p) && Number.isFinite(n) && n > 0) state.scroll.set(p, n);
+    }
+    // Applied by the editors themselves — the content is not laid out yet.
+    for (const pane of restored) {
+      const top = state.scroll.get(pane.activePath);
+      if (top) pane.pendingScroll = top;
+      expandParents(pane.activePath);
+    }
+
+    mountPanesDOM();
+    ensurePanesVisible();
+    renderTree();
+    updateOutline();
+    updateStatus();
+  }
+
+  /**
+   * Put a restored pane back where it was. The offset only becomes reachable
+   * once images / highlighting have settled, so re-apply for a short while —
+   * and give up the moment the reader scrolls somewhere themselves.
+   */
+  function applyPendingScroll(pane) {
+    const top = pane && pane.pendingScroll;
+    if (!top) return;
+    pane.pendingScroll = null;
+    let tries = 0;
+    let lastSet = null;
+    const tick = () => {
+      const target = paneScrollEl(pane);
+      if (!target) return;
+      if (lastSet !== null && target.scrollTop !== lastSet) return;
+      target.scrollTop = top;
+      lastSet = target.scrollTop;
+      if (Math.abs(lastSet - top) > 2 && ++tries < 10) setTimeout(tick, 60);
+    };
+    tick();
+  }
+
   // ───────── Vditor ─────────
   function resolveDocAssetPath(docPath, src) {
     let rel = String(src || '')
@@ -1308,6 +1678,12 @@
   }
 
   function destroyPaneEditor(pane) {
+    if (pane.blockObserver) {
+      pane.blockObserver.disconnect();
+      pane.blockObserver = null;
+    }
+    // The selection bar points at DOM that is about to disappear
+    if (formatBar.pane === pane) hideFormatBar();
     if (pane.vditor) {
       try {
         pane.vditor.destroy();
@@ -1333,8 +1709,10 @@
       doc.content = ta.value;
       markDocChanged(pane, doc);
     });
+    ta.addEventListener('scroll', () => onPaneScroll(pane), { passive: true });
     pane.host.appendChild(ta);
     pane.plainEl = ta;
+    applyPendingScroll(pane);
     updateOutline();
   }
 
@@ -1394,13 +1772,22 @@
           // Raw HTML fidelity is kept (round-trip safety); script execution is
           // blocked by the page CSP (script-src 'self') instead of sanitizing.
           sanitize: false,
-          // false: avoid vditor-wysiwyg__preview duplicate code boxes on click
-          codeBlockPreview: false,
-          mathBlockPreview: false,
+          // Vditor renders ```mermaid and $$…$$ into the block "preview" layer,
+          // so both have to be on or nothing renders at all. Plain code blocks
+          // get their preview taken away again (see syncRenderedBlocks) — that
+          // shell stacked on the editable <pre> was the old duplicate-box bug.
+          codeBlockPreview: true,
+          mathBlockPreview: true,
         },
+        // KaTeX pulls its engine in with a normal external <script>; the MathJax
+        // path uses addScriptSync(), which injects the file inline and would be
+        // killed by the page CSP. Never switch engines without revisiting that.
+        math: { engine: 'KaTeX', inlineDigit: false, macros: {} },
         actions: [],
       },
-      toolbar: [],
+      // Hidden by CSS, but mounted: these entries are the command handles the
+      // shortcuts and the selection bar drive (see FORMAT_MENUS).
+      toolbar: FORMAT_MENUS,
       upload: {
         accept: 'image/*',
         multiple: false,
@@ -1438,32 +1825,69 @@
           },
           true
         );
-        // Strip any leftover preview shells (from older sessions / corrupt DOM)
-        stripBrokenCodePreviews(pane);
+        syncRenderedBlocks(pane);
         attachCodeCopyButtons(pane);
         fixRenderedImages(pane);
+        applyPendingScroll(pane);
         updateOutline();
       },
     });
+    watchRenderedBlocks(pane);
   }
 
   /**
-   * Remove Vditor code-block preview shells that cause duplicate boxes
-   * and corrupted line breaks (vditor-wysiwyg__preview).
-   * Do NOT run hljs.highlightElement on live contenteditable nodes.
+   * Fenced-block languages that render to something instead of highlighted
+   * source. Only engines vditor ships and that run with no network are listed:
+   * plantuml/graphviz & co. would call out to a remote renderer.
    */
-  function stripBrokenCodePreviews(pane) {
+  const RENDERED_CODE_LANGS = ['mermaid'];
+  const RENDERED_CODE_SELECTOR = RENDERED_CODE_LANGS.map((l) => `.language-${l}`).join(',');
+
+  /**
+   * Vditor puts a `.vditor-wysiwyg__preview` next to every fenced block and
+   * hides the editable <pre> behind it. For mermaid that preview IS the
+   * diagram, but for plain code it is just a second frame stacked on the source
+   * — the historical duplicate-box / broken-line-break bug. Drop those and give
+   * the source its visibility back. Math and raw-HTML blocks are left alone:
+   * their preview is the only thing that renders them.
+   */
+  function syncRenderedBlocks(pane) {
     if (!pane?.host) return;
-    pane.host.querySelectorAll('.vditor-wysiwyg__preview').forEach((node) => {
-      try {
-        node.remove();
-      } catch {
-        /* ignore */
-      }
+    pane.host
+      .querySelectorAll('.vditor-wysiwyg__block[data-type="code-block"] > .vditor-wysiwyg__preview')
+      .forEach((preview) => {
+        if (preview.querySelector(RENDERED_CODE_SELECTOR)) return;
+        const source = preview.previousElementSibling;
+        try {
+          preview.remove();
+        } catch {
+          /* ignore */
+        }
+        if (source) source.style.removeProperty('display');
+      });
+  }
+
+  /**
+   * Vditor regenerates a block's preview from many places (typing, undo, paste,
+   * language switch), and its own `input` callback is debounced — cleaning up
+   * only from there would leave stale shells in the DOM that `getValue()` then
+   * has to serialize. Observing the editor catches every path at once.
+   */
+  function watchRenderedBlocks(pane) {
+    if (!pane?.host || typeof MutationObserver !== 'function') return;
+    const observer = new MutationObserver((records) => {
+      const touched = records.some((rec) =>
+        [...rec.addedNodes].some(
+          (node) =>
+            node.nodeType === 1 &&
+            (node.classList.contains('vditor-wysiwyg__preview') ||
+              node.querySelector('.vditor-wysiwyg__preview'))
+        )
+      );
+      if (touched) syncRenderedBlocks(pane);
     });
-    pane.host.querySelectorAll('code[data-hljs-done]').forEach((c) => {
-      delete c.dataset.hljsDone;
-    });
+    observer.observe(pane.host, { childList: true, subtree: true });
+    pane.blockObserver = observer;
   }
 
   /** Hover copy button on fenced code blocks */
@@ -1474,6 +1898,9 @@
     );
     blocks.forEach((block) => {
       if (block.querySelector(':scope > .md-code-copy')) return;
+      // A rendered diagram shows no source to copy, and the button would take
+      // the last-child slot Vditor uses to find the preview.
+      if (block.querySelector(':scope > .vditor-wysiwyg__preview')) return;
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'md-code-copy';
@@ -1548,11 +1975,16 @@
     // doc A's pending draft write / autosave.
     clearTimeout(doc.draftTimer);
     if (isDirty(doc)) {
-      doc.draftTimer = setTimeout(() => writeDraft(doc), 800);
+      // Debounce, but with a hard ceiling: continuous typing must not push the
+      // draft write past DRAFT_MAX_WAIT_MS, or a crash mid-burst finds nothing.
+      if (!doc.draftDeadline) doc.draftDeadline = Date.now() + DRAFT_MAX_WAIT_MS;
+      const wait = Math.max(0, Math.min(DRAFT_IDLE_MS, doc.draftDeadline - Date.now()));
+      doc.draftTimer = setTimeout(() => writeDraft(doc), wait);
     } else {
       // undo back to the saved state — a stale draft would trigger a bogus
       // "unsaved draft found" prompt on next open
       clearDraft(doc.path);
+      doc.draftDeadline = 0;
       doc.autosavePaused = false;
     }
 
@@ -1712,6 +2144,343 @@
     flushPane(pane);
     const doc = state.docs.get(pane.activePath);
     if (doc) await saveDoc(doc);
+  }
+
+  // ───────── Formatting (shortcuts + selection bar) ─────────
+  /**
+   * Vditor's toolbar stays invisible (app.css hides it), but these entries are
+   * still mounted because they *are* the commands: dispatching a click on one
+   * runs vditor's own WYSIWYG implementation, so caret position, undo stack and
+   * markdown round-trip behave exactly like upstream. Wrapping the markdown
+   * buffer by hand and calling setPaneContent would lose all three.
+   *
+   * Every hotkey is cleared: vditor's defaults claim keys this app already owns
+   * (⌘O = 打开文件夹) and can't express Ctrl+Shift+8 (matchHotKey compares
+   * event.key, which Shift turns into "*"). handleFormatKey binds them instead.
+   */
+  const FORMAT_MENUS = [
+    'headings',
+    'bold',
+    'italic',
+    'link',
+    'list',
+    'ordered-list',
+    'quote',
+    'inline-code',
+  ].map((name) => ({ name, hotkey: '' }));
+
+  /** The pane whose WYSIWYG surface contains this node/event target, else null */
+  function paneFromNode(node) {
+    const start = node && node.nodeType === 1 ? node : node && node.parentElement;
+    const surface = start && start.closest ? start.closest('pre.vditor-reset') : null;
+    if (!surface) return null;
+    const pane = state.panes.find((p) => p.host && p.host.contains(surface));
+    if (!pane || !pane.vditor) return null;
+    // sv / ir surfaces reuse .vditor-reset but the commands below are wysiwyg-only
+    try {
+      if (pane.vditor.getCurrentMode() !== 'wysiwyg') return null;
+    } catch {
+      return null;
+    }
+    return pane;
+  }
+
+  /** The clickable element of a hidden toolbar entry, or null */
+  function formatMenuButton(pane, name) {
+    const item = pane && pane.vditor && pane.vditor.vditor.toolbar.elements[name];
+    return item ? item.children[0] : null;
+  }
+
+  function isFormatDisabled(btn) {
+    return !btn || btn.classList.contains('vditor-menu--disabled');
+  }
+
+  /**
+   * CustomEvent — not MouseEvent — on purpose: toolbarEvent only honours the
+   * IME composing lock for CustomEvent, so a shortcut fired mid-composition is
+   * dropped instead of corrupting the pending CJK text.
+   */
+  function clickMenu(btn) {
+    btn.dispatchEvent(new CustomEvent('click'));
+    return true;
+  }
+
+  function execFormat(pane, name) {
+    const btn = formatMenuButton(pane, name);
+    if (isFormatDisabled(btn)) return false;
+    return clickMenu(btn);
+  }
+
+  /** Headings are a submenu: children[0] toggles, the panel holds h1…h6 */
+  function execHeading(pane, level) {
+    const item = pane && pane.vditor && pane.vditor.vditor.toolbar.elements.headings;
+    if (!item || isFormatDisabled(item.children[0])) return false;
+    const panel = item.querySelector('.vditor-hint');
+    const btn = panel && panel.children[level - 1];
+    return btn ? clickMenu(btn) : false;
+  }
+
+  /** Back to a paragraph. The headings button only un-headings while current. */
+  function execParagraph(pane) {
+    const btn = formatMenuButton(pane, 'headings');
+    if (isFormatDisabled(btn) || !btn.classList.contains('vditor-menu--current')) return false;
+    return clickMenu(btn);
+  }
+
+  function selectionInCodeBlock(sel) {
+    const node = sel.anchorNode;
+    const start = node && node.nodeType === 1 ? node : node && node.parentElement;
+    return !!(start && start.closest && start.closest('pre code'));
+  }
+
+  /**
+   * Vditor has no "clear format" command. execCommand edits the live
+   * contenteditable and fires a native input event — the same path bold/italic
+   * take — so vditor's DOM→markdown re-render and undo record still run.
+   */
+  function execClearFormat(pane) {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return false;
+    if (selectionInCodeBlock(sel)) return false;
+    document.execCommand('removeFormat');
+    document.execCommand('unlink');
+    // execCommand bypasses the options.input callback in some paths; re-read
+    // the buffer so the dirty flag never lags behind the visible document.
+    onVditorInput(pane);
+    return true;
+  }
+
+  function runFormatAction(pane, action) {
+    if (/^h[1-6]$/.test(action)) return execHeading(pane, Number(action[1]));
+    if (action === 'paragraph') return execParagraph(pane);
+    if (action === 'clear') return execClearFormat(pane);
+    return execFormat(pane, action);
+  }
+
+  /**
+   * Map a keystroke to a formatting action, '' when it is not one.
+   * Digits are read from event.code: Shift rewrites event.key ("8" → "*") and
+   * non-US layouts rewrite it outright, but the physical key stays Digit8.
+   */
+  function formatActionForKey(e) {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return '';
+    const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    const digit = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
+    if (e.shiftKey) {
+      if (key === 'k') return 'inline-code';
+      if (!digit) return '';
+      if (digit[1] === '7') return 'ordered-list';
+      if (digit[1] === '8') return 'list';
+      if (digit[1] === '9') return 'quote';
+      return '';
+    }
+    if (key === 'b') return 'bold';
+    if (key === 'i') return 'italic';
+    if (key === 'k') return 'link';
+    if (digit && digit[1] <= '6') return 'h' + digit[1];
+    return '';
+  }
+
+  // ── Floating bar shown while text is selected ──
+  const formatBar = {
+    el: null,
+    headingsRow: null,
+    pane: null,
+    pointerDown: false,
+    composing: false,
+    timer: null,
+  };
+
+  const FORMAT_BAR_ITEMS = [
+    { action: 'bold', label: 'B', title: '加粗 (Ctrl+B)' },
+    { action: 'italic', label: 'I', title: '斜体 (Ctrl+I)' },
+    { action: 'inline-code', label: '<>', title: '行内代码 (Ctrl+Shift+K)' },
+    { action: 'link', label: '🔗', title: '链接 (Ctrl+K)' },
+    { action: 'headings', label: 'H', title: '标题' },
+    { action: 'quote', label: '❝', title: '引用 (Ctrl+Shift+9)' },
+    { action: 'clear', label: '✕', title: '清除格式' },
+  ];
+
+  function formatBarButton(action, label, title) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'fb-btn fb-' + action;
+    b.dataset.action = action;
+    b.title = title;
+    b.textContent = label;
+    return b;
+  }
+
+  function ensureFormatBar() {
+    if (formatBar.el) return formatBar.el;
+    const bar = document.createElement('div');
+    bar.className = 'format-bar';
+    bar.hidden = true;
+
+    const row = document.createElement('div');
+    row.className = 'format-bar-row';
+    for (const item of FORMAT_BAR_ITEMS) {
+      row.appendChild(formatBarButton(item.action, item.label, item.title));
+    }
+
+    const headingsRow = document.createElement('div');
+    headingsRow.className = 'format-bar-row fb-headings';
+    headingsRow.hidden = true;
+    for (let i = 1; i <= 6; i++) {
+      headingsRow.appendChild(formatBarButton('h' + i, 'H' + i, `${i} 级标题 (Ctrl+${i})`));
+    }
+    headingsRow.appendChild(formatBarButton('paragraph', '正文', '取消标题'));
+
+    bar.appendChild(row);
+    bar.appendChild(headingsRow);
+
+    // A plain click would move focus out of the editor and drop the selection
+    // before the command runs — swallow the mousedown instead.
+    bar.addEventListener('mousedown', (e) => e.preventDefault());
+    bar.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-action]');
+      if (!btn || btn.disabled) return;
+      const action = btn.dataset.action;
+      if (action === 'headings') {
+        headingsRow.hidden = !headingsRow.hidden;
+        btn.classList.toggle('open', !headingsRow.hidden);
+        positionFormatBar();
+        return;
+      }
+      const pane = formatBar.pane;
+      if (!pane) return;
+      runFormatAction(pane, action);
+      // vditor re-renders asynchronously; let the selection settle first
+      setTimeout(updateFormatBar, 0);
+    });
+
+    document.body.appendChild(bar);
+    formatBar.el = bar;
+    formatBar.headingsRow = headingsRow;
+    return bar;
+  }
+
+  function hideFormatBar() {
+    const bar = formatBar.el;
+    formatBar.pane = null;
+    if (!bar || bar.hidden) return;
+    bar.hidden = true;
+    formatBar.headingsRow.hidden = true;
+    const toggle = bar.querySelector('.fb-btn[data-action="headings"]');
+    if (toggle) toggle.classList.remove('open');
+  }
+
+  /** Mirror vditor's own current/disabled state onto the bar */
+  function syncFormatBarState(pane) {
+    const bar = formatBar.el;
+    if (!bar) return;
+    for (const btn of bar.querySelectorAll('.fb-btn')) {
+      const action = btn.dataset.action;
+      if (action === 'clear') continue;
+      const name = /^h[1-6]$/.test(action) || action === 'paragraph' ? 'headings' : action;
+      const menuBtn = formatMenuButton(pane, name);
+      btn.disabled = isFormatDisabled(menuBtn);
+      btn.classList.toggle(
+        'active',
+        !!menuBtn && menuBtn.classList.contains('vditor-menu--current')
+      );
+    }
+  }
+
+  function positionFormatBar() {
+    const bar = formatBar.el;
+    if (!bar || bar.hidden) return;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+    const rect = sel.getRangeAt(0).getBoundingClientRect();
+    const gap = 8;
+    const w = bar.offsetWidth;
+    const h = bar.offsetHeight;
+    let left = rect.left + rect.width / 2 - w / 2;
+    left = Math.max(gap, Math.min(window.innerWidth - w - gap, left));
+    let top = rect.top - h - gap;
+    if (top < gap) top = Math.min(window.innerHeight - h - gap, rect.bottom + gap);
+    bar.style.left = `${Math.round(left)}px`;
+    bar.style.top = `${Math.round(top)}px`;
+  }
+
+  function updateFormatBar() {
+    if (formatBar.composing || formatBar.pointerDown) return;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed || !sel.toString().trim()) {
+      hideFormatBar();
+      return;
+    }
+    const pane = paneFromNode(sel.anchorNode);
+    // Both ends inside the same editor, or the range isn't ours to format
+    if (!pane || pane !== paneFromNode(sel.focusNode)) {
+      hideFormatBar();
+      return;
+    }
+    const rect = sel.getRangeAt(0).getBoundingClientRect();
+    if (!rect.width && !rect.height) {
+      hideFormatBar();
+      return;
+    }
+    formatBar.pane = pane;
+    const bar = ensureFormatBar();
+    bar.hidden = false;
+    syncFormatBarState(pane);
+    positionFormatBar();
+  }
+
+  function setupFormatting() {
+    // Capture phase so formatting wins over the global shortcuts bound in
+    // bindEvents — Ctrl+B is "资源管理器" everywhere except inside the editor.
+    document.addEventListener(
+      'keydown',
+      (e) => {
+        // Never touch keys between compositionstart/compositionend: swallowing
+        // them drops or duplicates IME input.
+        if (e.isComposing || e.keyCode === 229) return;
+        const action = formatActionForKey(e);
+        if (!action) return;
+        const pane = paneFromNode(e.target);
+        if (!pane) return;
+        // Owned by the editor even when the command is unavailable (code block),
+        // otherwise Ctrl+B would fall through and toggle the explorer mid-typing.
+        e.preventDefault();
+        e.stopPropagation();
+        runFormatAction(pane, action);
+        setTimeout(updateFormatBar, 0);
+      },
+      true
+    );
+
+    document.addEventListener('selectionchange', () => {
+      clearTimeout(formatBar.timer);
+      formatBar.timer = setTimeout(updateFormatBar, 60);
+    });
+    document.addEventListener(
+      'mousedown',
+      (e) => {
+        if (e.target.closest && e.target.closest('.format-bar')) return;
+        formatBar.pointerDown = true;
+        hideFormatBar();
+      },
+      true
+    );
+    document.addEventListener('mouseup', () => {
+      formatBar.pointerDown = false;
+      setTimeout(updateFormatBar, 0);
+    });
+    // Observation only — no preventDefault, so the IME keeps full control
+    document.addEventListener('compositionstart', () => {
+      formatBar.composing = true;
+      hideFormatBar();
+    });
+    document.addEventListener('compositionend', () => {
+      formatBar.composing = false;
+    });
+    // Editor scroll containers don't bubble scroll — listen in capture
+    document.addEventListener('scroll', () => positionFormatBar(), true);
+    window.addEventListener('resize', hideFormatBar);
+    window.addEventListener('blur', hideFormatBar);
   }
 
   // ───────── Outline (left panel) ─────────
@@ -2212,6 +2981,10 @@
   // ───────── Status / UI chrome ─────────
   function updateStatus() {
     const doc = getActiveDoc();
+    // Every tab / pane / activation change ends up here, so it is the one hook
+    // the session snapshot needs. The write itself is debounced and skipped
+    // when the layout did not actually change (typing lands here too).
+    scheduleSessionSave();
     if (el.statusPanes) el.statusPanes.textContent = `${state.panes.length}`;
     if (el.statusMode) el.statusMode.textContent = state.editorMode.toUpperCase();
     if (!doc) {
@@ -2344,11 +3117,20 @@
       case 'toggle-search':
         openSearchOverlay();
         break;
+      case 'find':
+        openFindPanel(false);
+        break;
+      case 'replace':
+        openFindPanel(true);
+        break;
       case 'toggle-theme':
         applyTheme(state.theme === 'dark' ? 'light' : 'dark');
         break;
       case 'export-pdf':
         exportAs('pdf');
+        break;
+      case 'export-docx':
+        exportAs('docx');
         break;
       case 'export-html':
         exportAs('html');
@@ -2475,6 +3257,500 @@
     if (item) openFile(item.path).catch((e) => showToast(e.message, 'error'));
   }
 
+  // ───────── Find / replace inside the document (Ctrl+F, Ctrl+H) ─────────
+  /**
+   * Matching and replacing run on the markdown buffer, never on the WYSIWYG
+   * DOM: Vditor owns that tree and splicing text nodes into it is exactly how
+   * a document gets silently corrupted. Highlighting the rendered text is a
+   * separate, read-only pass (paintFindMatches) that may be imprecise.
+   */
+  const docFind = {
+    open: false,
+    replaceOpen: false,
+    paneId: null,
+    path: null,
+    source: '', // text the cached offsets were computed against
+    matches: [],
+    index: -1,
+    error: '',
+  };
+
+  const FIND_HL = 'md-find';
+  const FIND_HL_CURRENT = 'md-find-current';
+  const FIND_MAX_MATCHES = 20000;
+  /**
+   * `\b` only treats [A-Za-z0-9_] as word characters, so "全词匹配" would never
+   * match Chinese text. Approximate a word character across the BMP instead.
+   */
+  const FIND_WORD_CH =
+    '[0-9A-Za-z_\\u00aa\\u00b5\\u00ba\\u00c0-\\u02af\\u0370-\\u1fff' +
+    '\\u2c00-\\ud7ff\\uf900-\\ufdcf\\ufdf0-\\ufffd]';
+
+  function findQuery() {
+    return el.findInput ? el.findInput.value : '';
+  }
+
+  /** Live editor text; falls back to the buffer when the editor can't serialize */
+  function findSourceText(pane) {
+    if (!pane || !pane.activePath) return null;
+    const md = markdownFromPane(pane);
+    if (typeof md === 'string') return md;
+    const doc = state.docs.get(pane.activePath);
+    return doc ? doc.content : null;
+  }
+
+  /** Throws SyntaxError for an invalid user regex — callers surface it in the UI */
+  function buildFindRegex() {
+    const query = findQuery();
+    if (!query) return null;
+    let body = el.findRegex && el.findRegex.checked ? query : escapeRegExp(query);
+    if (el.findWord && el.findWord.checked) {
+      body = `(?<!${FIND_WORD_CH})(?:${body})(?!${FIND_WORD_CH})`;
+    }
+    return new RegExp(body, el.findCase && el.findCase.checked ? 'g' : 'gi');
+  }
+
+  function collectMatches(text, re) {
+    const out = [];
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(text))) {
+      out.push({ start: m.index, end: m.index + m[0].length, groups: m.slice() });
+      // A zero-width pattern (`\b`, `a*`) never advances lastIndex by itself
+      if (m[0].length === 0) re.lastIndex += 1;
+      if (out.length >= FIND_MAX_MATCHES) break;
+    }
+    return out;
+  }
+
+  function refreshFind({ index = 0, reveal = false } = {}) {
+    const pane = getActivePane();
+    docFind.paneId = pane ? pane.id : null;
+    docFind.path = pane ? pane.activePath : null;
+    const text = findSourceText(pane);
+    docFind.source = typeof text === 'string' ? text : '';
+    docFind.error = '';
+    let re = null;
+    try {
+      re = buildFindRegex();
+    } catch {
+      docFind.error = '正则表达式无效';
+    }
+    docFind.matches = re && typeof text === 'string' ? collectMatches(text, re) : [];
+    docFind.index = docFind.matches.length
+      ? Math.min(Math.max(index, 0), docFind.matches.length - 1)
+      : -1;
+    renderFindStatus();
+    if (reveal) revealFindMatch();
+    else paintFindMatches(false);
+  }
+
+  /** Recompute when the pane or its text moved out from under the cached hits */
+  function syncFindSource() {
+    const pane = getActivePane();
+    const text = findSourceText(pane);
+    if (
+      !pane ||
+      pane.id !== docFind.paneId ||
+      pane.activePath !== docFind.path ||
+      text !== docFind.source
+    ) {
+      refreshFind({ index: Math.max(docFind.index, 0) });
+      return true;
+    }
+    return false;
+  }
+
+  function renderFindStatus() {
+    if (el.findInput) el.findInput.classList.toggle('invalid', !!docFind.error);
+    const none = !docFind.matches.length;
+    ['#find-prev', '#find-next', '#find-replace-one', '#find-replace-all'].forEach((sel) => {
+      const btn = $(sel);
+      if (btn) btn.disabled = none;
+    });
+    if (!el.findCount) return;
+    if (docFind.error) {
+      el.findCount.textContent = docFind.error;
+    } else if (!findQuery()) {
+      el.findCount.textContent = '';
+    } else if (none) {
+      el.findCount.textContent = '无结果';
+    } else {
+      const capped = docFind.matches.length >= FIND_MAX_MATCHES ? '+' : '';
+      el.findCount.textContent = `第 ${docFind.index + 1} / 共 ${docFind.matches.length}${capped} 个`;
+    }
+  }
+
+  function stepFind(delta) {
+    if (!docFind.open) return;
+    syncFindSource();
+    if (!docFind.matches.length) return;
+    docFind.index = (docFind.index + delta + docFind.matches.length) % docFind.matches.length;
+    renderFindStatus();
+    revealFindMatch();
+  }
+
+  function revealFindMatch() {
+    const pane = getPane(docFind.paneId) || getActivePane();
+    const match = docFind.matches[docFind.index];
+    if (!pane || !match) {
+      paintFindMatches(false);
+      return;
+    }
+    // Plain text files map 1:1 onto the textarea — real selection, exact scroll
+    if (pane.plainEl) {
+      selectInTextarea(pane.plainEl, match.start, match.end);
+      return;
+    }
+    paintFindMatches(true);
+  }
+
+  function selectInTextarea(ta, start, end) {
+    // A textarea only scrolls to its selection while focused; bounce focus
+    // through it and hand it straight back so Enter keeps stepping matches.
+    const previous = document.activeElement;
+    ta.focus();
+    ta.setSelectionRange(start, end);
+    // .plain-editor is `white-space: pre`, so one source line is one visual row
+    const cs = getComputedStyle(ta);
+    const lineHeight = parseFloat(cs.lineHeight) || 20;
+    const padTop = parseFloat(cs.paddingTop) || 0;
+    const line = ta.value.slice(0, start).split('\n').length - 1;
+    ta.scrollTop = Math.max(0, padTop + line * lineHeight - ta.clientHeight / 2);
+    if (previous && previous !== ta && typeof previous.focus === 'function') previous.focus();
+  }
+
+  // Chrome the editor injects: counting its text would shift every offset
+  const FIND_SKIP_SEL =
+    '.vditor-wysiwyg__preview, .vditor-panel, .vditor-hint, .vditor-tip,' +
+    ' .vditor-toolbar, .vditor-outline, .md-code-copy, script, style';
+
+  /** Rendered text of a pane's editable area plus a text-node offset map */
+  function paneTextMap(pane) {
+    const root = pane.host && pane.host.querySelector('.vditor-wysiwyg, .vditor-ir, .vditor-sv');
+    if (!root) return null;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (!node.nodeValue) return NodeFilter.FILTER_REJECT;
+        const parent = node.parentElement;
+        if (parent && parent.closest(FIND_SKIP_SEL)) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    const nodes = [];
+    const parts = [];
+    let len = 0;
+    let node;
+    while ((node = walker.nextNode())) {
+      const text = node.nodeValue;
+      nodes.push({ node, start: len, end: len + text.length });
+      parts.push(text);
+      len += text.length;
+    }
+    return { root, text: parts.join(''), nodes };
+  }
+
+  function rangeFromTextMap(map, start, end) {
+    let from = null;
+    let to = null;
+    for (const n of map.nodes) {
+      if (!from && start >= n.start && start < n.end) {
+        from = { node: n.node, offset: start - n.start };
+      }
+      if (!to && end > n.start && end <= n.end) to = { node: n.node, offset: end - n.start };
+      if (from && to) break;
+    }
+    if (!from || !to) return null;
+    const range = document.createRange();
+    try {
+      range.setStart(from.node, from.offset);
+      range.setEnd(to.node, to.offset);
+    } catch {
+      return null;
+    }
+    return range;
+  }
+
+  function supportsHighlights() {
+    return typeof Highlight === 'function' && typeof CSS !== 'undefined' && !!CSS.highlights;
+  }
+
+  function clearFindHighlights() {
+    if (!supportsHighlights()) return;
+    CSS.highlights.delete(FIND_HL);
+    CSS.highlights.delete(FIND_HL_CURRENT);
+  }
+
+  /**
+   * Best-effort highlight for the WYSIWYG editor. Markdown offsets do not map
+   * onto rendered text (syntax markers and link targets never reach the DOM),
+   * so the same pattern is re-run over the rendered text and painted with the
+   * CSS Custom Highlight API. That API decorates ranges without touching the
+   * DOM, so a mismatch can only ever look wrong — it can never damage content.
+   */
+  function paintFindMatches(reveal) {
+    clearFindHighlights();
+    const pane = getPane(docFind.paneId) || getActivePane();
+    if (!docFind.open || !pane || pane.plainEl || !docFind.matches.length) return;
+    const map = paneTextMap(pane);
+    if (!map) return;
+    let re;
+    try {
+      re = buildFindRegex();
+    } catch {
+      return;
+    }
+    if (!re) return;
+    const hits = collectMatches(map.text, re);
+    if (!hits.length) return;
+    // Index alignment only holds when both views agree on the match count
+    const current =
+      hits.length === docFind.matches.length
+        ? docFind.index
+        : Math.min(Math.max(docFind.index, 0), hits.length - 1);
+    let currentRange = null;
+    if (supportsHighlights()) {
+      const others = new Highlight();
+      hits.forEach((hit, i) => {
+        const range = rangeFromTextMap(map, hit.start, hit.end);
+        if (!range) return;
+        if (i === current) currentRange = range;
+        else others.add(range);
+      });
+      if (others.size) CSS.highlights.set(FIND_HL, others);
+      if (currentRange) CSS.highlights.set(FIND_HL_CURRENT, new Highlight(currentRange));
+    } else if (reveal) {
+      currentRange = rangeFromTextMap(map, hits[current].start, hits[current].end);
+    }
+    if (reveal && currentRange) scrollRangeIntoView(pane, currentRange);
+  }
+
+  function scrollRangeIntoView(pane, range) {
+    const host = pane.host;
+    const rect = range.getBoundingClientRect();
+    if (!host || (!rect.height && !rect.width)) {
+      const node = range.startContainer;
+      const box = node.nodeType === 1 ? node : node.parentElement;
+      if (box) box.scrollIntoView({ block: 'center' });
+      return;
+    }
+    const hostRect = host.getBoundingClientRect();
+    const top = host.scrollTop + (rect.top - hostRect.top) - host.clientHeight / 2;
+    host.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+  }
+
+  /** $$ / $& / $1…$99 like String.replace — regex mode only */
+  function expandReplacement(template, groups) {
+    return String(template).replace(/\$(\$|&|\d{1,2})/g, (all, token) => {
+      if (token === '$') return '$';
+      if (token === '&') return groups[0] || '';
+      const n = Number(token);
+      if (n > 0 && n < groups.length) return groups[n] == null ? '' : groups[n];
+      // "$12" with only 3 groups means group 1 followed by a literal "2"
+      const first = Number(token[0]);
+      if (token.length === 2 && first > 0 && first < groups.length) {
+        return (groups[first] == null ? '' : groups[first]) + token[1];
+      }
+      return all;
+    });
+  }
+
+  function replacementFor(match) {
+    const raw = el.findReplaceInput ? el.findReplaceInput.value : '';
+    return el.findRegex && el.findRegex.checked ? expandReplacement(raw, match.groups) : raw;
+  }
+
+  /** Write a new buffer through the normal dirty pipeline (draft + autosave) */
+  function applyFindEdit(pane, next) {
+    const doc = pane.activePath ? state.docs.get(pane.activePath) : null;
+    if (!doc) return false;
+    doc.content = next;
+    if (!setPaneContent(pane, next)) return false;
+    markDocChanged(pane, doc);
+    // setValue() re-renders the document: image srcs and the copy buttons must
+    // be re-applied, exactly like the editor's own input/after hooks do.
+    if (pane.vditor) {
+      fixRenderedImages(pane);
+      attachCodeCopyButtons(pane);
+    }
+    return true;
+  }
+
+  function afterFindEdit(pane, index) {
+    // Vditor re-serializes whatever setValue() was handed, so read the buffer
+    // back before recomputing offsets instead of trusting our own string.
+    requestAnimationFrame(() => {
+      if (pane.vditor && pane.activePath) {
+        const doc = state.docs.get(pane.activePath);
+        const md = markdownFromPane(pane);
+        if (doc && typeof md === 'string') doc.content = md;
+      }
+      refreshFind({ index, reveal: true });
+      if (el.findInput) el.findInput.focus();
+    });
+  }
+
+  /** Refuse to splice by stale offsets: re-scan and make the user press again */
+  function findOffsetsStillValid(pane) {
+    if (findSourceText(pane) === docFind.source) return true;
+    refreshFind({ index: Math.max(docFind.index, 0) });
+    showToast('文档已变化，已重新定位匹配项', 'warn');
+    return false;
+  }
+
+  function findTargetPane() {
+    const pane = getActivePane();
+    if (!pane || !pane.activePath) return null;
+    if (pane.id !== docFind.paneId || pane.activePath !== docFind.path) {
+      refreshFind({ reveal: true });
+      return null;
+    }
+    return pane;
+  }
+
+  function replaceCurrentMatch() {
+    const pane = findTargetPane();
+    if (!pane || !findOffsetsStillValid(pane)) return;
+    const match = docFind.matches[docFind.index];
+    if (!match) return;
+    const next =
+      docFind.source.slice(0, match.start) +
+      replacementFor(match) +
+      docFind.source.slice(match.end);
+    // Replacing text with itself: skip the full re-render, just move on
+    if (next === docFind.source) {
+      stepFind(1);
+      return;
+    }
+    const at = docFind.index;
+    if (!applyFindEdit(pane, next)) return;
+    // land on whatever took this match's place, like other editors do
+    afterFindEdit(pane, at);
+  }
+
+  function replaceAllMatches() {
+    const pane = findTargetPane();
+    if (!pane || !findOffsetsStillValid(pane)) return;
+    if (!docFind.matches.length) return;
+    let out = '';
+    let at = 0;
+    for (const match of docFind.matches) {
+      out += docFind.source.slice(at, match.start) + replacementFor(match);
+      at = match.end;
+    }
+    out += docFind.source.slice(at);
+    if (out === docFind.source) {
+      showToast('替换结果与原文相同，未做修改');
+      return;
+    }
+    const count = docFind.matches.length;
+    if (!applyFindEdit(pane, out)) return;
+    showToast(`已替换 ${count} 处`);
+    afterFindEdit(pane, 0);
+  }
+
+  /** Seed the query from a short single-line selection, like every editor does */
+  function findSelectionSeed(pane) {
+    if (!pane) return '';
+    let text = '';
+    if (pane.plainEl) {
+      text = pane.plainEl.value.slice(pane.plainEl.selectionStart, pane.plainEl.selectionEnd);
+    } else if (pane.host) {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount && !sel.isCollapsed && pane.host.contains(sel.anchorNode)) {
+        text = sel.toString();
+      }
+    }
+    return text && text.length <= 200 && !text.includes('\n') ? text : '';
+  }
+
+  function setFindReplaceVisible(on) {
+    docFind.replaceOpen = !!on;
+    if (el.findReplaceRow) el.findReplaceRow.hidden = !docFind.replaceOpen;
+  }
+
+  function openFindPanel(withReplace) {
+    if (!el.findPanel || !el.findInput) return;
+    const pane = getActivePane();
+    if (!pane || !pane.activePath) {
+      showToast('请先打开一个文档', 'warn');
+      return;
+    }
+    if (withReplace) setFindReplaceVisible(true);
+    const seed = findSelectionSeed(pane);
+    if (seed) el.findInput.value = seed;
+    docFind.open = true;
+    el.findPanel.hidden = false;
+    refreshFind({ reveal: !!el.findInput.value });
+    el.findInput.focus();
+    el.findInput.select();
+  }
+
+  function closeFindPanel() {
+    if (!docFind.open) return;
+    docFind.open = false;
+    if (el.findPanel) el.findPanel.hidden = true;
+    clearFindHighlights();
+    // Hand the caret back to the editor so typing continues where the user was
+    const pane = getPane(docFind.paneId) || getActivePane();
+    if (pane && pane.plainEl) {
+      pane.plainEl.focus();
+    } else if (pane && pane.vditor) {
+      try {
+        pane.vditor.focus();
+      } catch {
+        /* editor may be mid-remount */
+      }
+    }
+  }
+
+  function bindFindEvents() {
+    if (!el.findPanel) return;
+    let typeTimer = null;
+    el.findInput?.addEventListener('input', () => {
+      clearTimeout(typeTimer);
+      typeTimer = setTimeout(() => refreshFind({ reveal: true }), 140);
+    });
+    [el.findCase, el.findWord, el.findRegex].forEach((box) => {
+      box?.addEventListener('change', () => refreshFind({ reveal: true }));
+    });
+    el.findInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        stepFind(e.shiftKey ? -1 : 1);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeFindPanel();
+      }
+    });
+    el.findReplaceInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (e.ctrlKey || e.metaKey) replaceAllMatches();
+        else replaceCurrentMatch();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeFindPanel();
+      }
+    });
+    // Keep the caret in the text box so Enter keeps stepping after a click
+    $$('.find-btn', el.findPanel).forEach((btn) => {
+      btn.addEventListener('mousedown', (e) => e.preventDefault());
+    });
+    $('#find-prev')?.addEventListener('click', () => stepFind(-1));
+    $('#find-next')?.addEventListener('click', () => stepFind(1));
+    $('#find-close')?.addEventListener('click', closeFindPanel);
+    $('#find-toggle-replace')?.addEventListener('click', () => {
+      setFindReplaceVisible(!docFind.replaceOpen);
+      const next = docFind.replaceOpen ? el.findReplaceInput : el.findInput;
+      next?.focus();
+    });
+    $('#find-replace-one')?.addEventListener('click', replaceCurrentMatch);
+    $('#find-replace-all')?.addEventListener('click', replaceAllMatches);
+  }
+
   // ───────── Export ─────────
   async function fetchText(url) {
     const res = await fetch(url, { headers: { 'X-Api-Token': API_TOKEN } });
@@ -2491,26 +3767,50 @@
     });
   }
 
+  /** Embed workspace images as data URIs; leave remote ones as links */
+  async function inlineExportImages(doc, stage) {
+    await Promise.all(
+      [...stage.querySelectorAll('img')].map(async (img) => {
+        const rel = resolveDocAssetPath(doc.path, img.getAttribute('src') || '');
+        if (rel) {
+          try {
+            const res = await fetch(rawUrl(rel), { headers: { 'X-Api-Token': API_TOKEN } });
+            if (res.ok) img.setAttribute('src', await blobToDataUrl(await res.blob()));
+          } catch {
+            /* keep original src */
+          }
+        }
+        // The docx path needs naturalWidth/Height to size the picture, and that
+        // is only known once the (possibly just-swapped) source has decoded.
+        await img.decode?.().catch(() => {});
+      })
+    );
+  }
+
   /**
-   * Render a document to standalone HTML: markdown through the same engine the
-   * editor uses, local images embedded as data URIs, stylesheet inlined — so
-   * the result is a single file that works with no server and no network.
+   * Shared first half of every rich export: markdown through the same engine
+   * the editor uses, rendered into a live (but invisible) container so the DOM
+   * passes can run, with local images inlined. The caller owns the returned
+   * node and must remove() it.
+   *
+   * `opts.highlight` / `opts.diagrams` exist because the Word exporter wants
+   * neither: highlighting injects a copy-button widget whose text would leak
+   * into the code listing, and KaTeX/Mermaid produce SVG that Word cannot use —
+   * keeping their markdown source instead loses nothing a reader can act on.
    */
-  async function buildExportHtml(doc) {
+  async function renderExportStage(doc, opts = {}) {
     if (typeof Vditor === 'undefined' || !Vditor.md2html) {
       throw new Error('渲染引擎未就绪');
     }
+    const CDN = '/vendor/vditor';
     const hljsOptions = { enable: true, style: 'github', lineNumber: false };
     const body = await Vditor.md2html(doc.content || '', {
-      cdn: '/vendor/vditor',
+      cdn: CDN,
       anchor: 0,
       markdown: { toc: true, mark: true, footnotes: true, sanitize: false },
       hljs: hljsOptions,
     });
 
-    // md2html only returns markup — syntax highlighting, math and diagrams are
-    // DOM passes. Run them in a live (but invisible) container so the exported
-    // file carries the finished output.
     const stage = document.createElement('div');
     stage.setAttribute('aria-hidden', 'true');
     stage.style.cssText = 'position:absolute;left:-99999px;top:0;width:800px;visibility:hidden';
@@ -2518,36 +3818,39 @@
     document.body.appendChild(stage);
 
     try {
-      const CDN = '/vendor/vditor';
-      try {
-        Vditor.highlightRender?.(hljsOptions, stage, CDN);
-      } catch {
-        /* highlighting is cosmetic — never fail the export over it */
+      if (opts.highlight !== false) {
+        try {
+          Vditor.highlightRender?.(hljsOptions, stage, CDN);
+        } catch {
+          /* highlighting is cosmetic — never fail the export over it */
+        }
       }
-      try {
-        Vditor.mathRender?.(stage, { cdn: CDN });
-        Vditor.mermaidRender?.(stage, CDN, state.theme);
-      } catch {
-        /* optional renderers */
+      if (opts.diagrams !== false) {
+        try {
+          Vditor.mathRender?.(stage, { cdn: CDN });
+          Vditor.mermaidRender?.(stage, CDN, state.theme);
+        } catch {
+          /* optional renderers */
+        }
+        // give async renderers a moment to settle
+        await new Promise((r) => setTimeout(r, 250));
       }
-      // give async renderers a moment to settle
-      await new Promise((r) => setTimeout(r, 250));
+      await inlineExportImages(doc, stage);
+      return stage;
+    } catch (e) {
+      stage.remove();
+      throw e;
+    }
+  }
 
-      // Embed workspace images; leave remote ones as links
-      await Promise.all(
-        [...stage.querySelectorAll('img')].map(async (img) => {
-          const rel = resolveDocAssetPath(doc.path, img.getAttribute('src') || '');
-          if (!rel) return;
-          try {
-            const res = await fetch(rawUrl(rel), { headers: { 'X-Api-Token': API_TOKEN } });
-            if (!res.ok) return;
-            img.setAttribute('src', await blobToDataUrl(await res.blob()));
-          } catch {
-            /* keep original src */
-          }
-        })
-      );
-
+  /**
+   * Render a document to standalone HTML: local images embedded as data URIs,
+   * stylesheet inlined — so the result is a single file that works with no
+   * server and no network.
+   */
+  async function buildExportHtml(doc) {
+    const stage = await renderExportStage(doc);
+    try {
       const [docCss, codeCss] = await Promise.all([
         fetchText('/css/export.css').catch(() => ''),
         fetchText('/vendor/vditor/dist/js/highlight.js/styles/github.min.css').catch(() => ''),
@@ -2565,6 +3868,252 @@
 </head>
 <body><article class="md-export">${stage.innerHTML}</article></body>
 </html>`;
+    } finally {
+      stage.remove();
+    }
+  }
+
+  // ───────── Word (.docx) model ─────────
+  // The main process has no DOM, so the renderer — which already has the
+  // rendered document in front of it — walks it into plain JSON blocks and
+  // ships that over IPC. electron/docx-export.js turns the model into OOXML.
+
+  const DOCX_CONTAINER_TAGS = new Set([
+    'div', 'section', 'article', 'details', 'summary', 'figure', 'figcaption',
+    'main', 'header', 'footer', 'aside', 'nav', 'dl', 'dt', 'dd',
+  ]);
+  const DOCX_BLOCK_TAGS = new Set([
+    'p', 'ul', 'ol', 'li', 'blockquote', 'pre', 'table', 'hr',
+    'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  ]);
+
+  // Numbering instances are per list, which is what makes a second ordered
+  // list start again at 1 instead of continuing the previous one.
+  let docxListSeq = 0;
+
+  function docxImageRun(img) {
+    const src = img.getAttribute('src') || '';
+    const alt = img.getAttribute('alt') || '';
+    const m = /^data:([^;,]+);base64,(.*)$/i.exec(src);
+    if (!m) return { img: { mime: '', data: '', alt: alt || src } };
+    return {
+      img: {
+        mime: m[1].toLowerCase(),
+        data: m[2],
+        w: img.naturalWidth || 0,
+        h: img.naturalHeight || 0,
+        alt,
+      },
+    };
+  }
+
+  function docxIsSourceOnly(node) {
+    // Lute leaves math and diagrams as their source in these wrappers; we never
+    // run the SVG renderers for docx, so the source is what is still there.
+    return (
+      node.classList &&
+      (node.classList.contains('language-math') || node.classList.contains('language-mermaid'))
+    );
+  }
+
+  function docxCollectNode(node, fmt, out) {
+    if (node.nodeType === 3) {
+      if (node.nodeValue) out.push({ ...fmt, text: node.nodeValue });
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const tag = node.tagName.toLowerCase();
+    if (tag === 'br') {
+      out.push({ br: true });
+      return;
+    }
+    if (tag === 'img') {
+      out.push(docxImageRun(node));
+      return;
+    }
+    if (tag === 'input') return; // task-list checkbox, handled by the list item
+    if (tag === 'svg' || tag === 'math') return;
+    if (docxIsSourceOnly(node)) {
+      out.push({ ...fmt, code: 1, text: node.textContent || '' });
+      return;
+    }
+    if (tag === 'a') {
+      docxCollectRuns(node, { ...fmt, link: node.getAttribute('href') || '' }, out);
+      return;
+    }
+    if (tag === 'strong' || tag === 'b') return docxCollectRuns(node, { ...fmt, b: 1 }, out);
+    if (tag === 'em' || tag === 'i') return docxCollectRuns(node, { ...fmt, i: 1 }, out);
+    if (tag === 'code' || tag === 'kbd' || tag === 'samp') {
+      return docxCollectRuns(node, { ...fmt, code: 1 }, out);
+    }
+    if (tag === 'del' || tag === 's' || tag === 'strike') {
+      return docxCollectRuns(node, { ...fmt, del: 1 }, out);
+    }
+    if (tag === 'mark') return docxCollectRuns(node, { ...fmt, mark: 1 }, out);
+    if (tag === 'sup') return docxCollectRuns(node, { ...fmt, sup: 1 }, out);
+    if (tag === 'sub') return docxCollectRuns(node, { ...fmt, sub: 1 }, out);
+    return docxCollectRuns(node, fmt, out);
+  }
+
+  function docxCollectRuns(parent, fmt, out) {
+    for (const child of parent.childNodes) docxCollectNode(child, fmt, out);
+  }
+
+  function docxRunsOf(node) {
+    const runs = [];
+    docxCollectRuns(node, {}, runs);
+    return runs;
+  }
+
+  function docxCellAlign(cell) {
+    return (cell.getAttribute('align') || cell.style?.textAlign || '').toLowerCase();
+  }
+
+  function docxTable(tableEl, ctx) {
+    const align = [];
+    const head = [];
+    const rows = [];
+    for (const tr of tableEl.querySelectorAll('tr')) {
+      const cells = [...tr.children].filter((c) => /^(td|th)$/i.test(c.tagName));
+      if (!cells.length) continue;
+      cells.forEach((cell, i) => {
+        if (!align[i]) align[i] = docxCellAlign(cell);
+      });
+      const runs = cells.map((cell) => docxRunsOf(cell));
+      if (!head.length && cells.every((c) => c.tagName.toLowerCase() === 'th')) head.push(...runs);
+      else rows.push(runs);
+    }
+    return { t: 'table', quote: ctx.quote, head, rows, align };
+  }
+
+  function docxCodeBlock(node, ctx) {
+    const code = node.querySelector('code') || node;
+    const lang = /(?:^|\s)language-([\w+#-]+)/.exec(code.className || '');
+    return {
+      t: 'code',
+      quote: ctx.quote,
+      indent: ctx.indent,
+      lang: lang ? lang[1] : '',
+      text: code.textContent || '',
+    };
+  }
+
+  function docxPushListItem(li, ordered, listId, ctx, out) {
+    let task = null;
+    const runs = [];
+    const trailing = [];
+    let paraTaken = false;
+
+    for (const child of li.childNodes) {
+      const tag = child.nodeType === 1 ? child.tagName.toLowerCase() : '';
+      if (tag === 'input' && (child.getAttribute('type') || '').toLowerCase() === 'checkbox') {
+        task = child.hasAttribute('checked') || child.checked === true;
+        continue;
+      }
+      // A loose list item wraps its text in <p>; a tight one does not. Either
+      // way the first paragraph is the item's own line and the rest nests.
+      if (tag === 'p' && !paraTaken && !trailing.length) {
+        docxCollectRuns(child, {}, runs);
+        paraTaken = true;
+        continue;
+      }
+      if (tag && (DOCX_BLOCK_TAGS.has(tag) || DOCX_CONTAINER_TAGS.has(tag))) {
+        trailing.push(child);
+        continue;
+      }
+      if (trailing.length) trailing.push(child);
+      else docxCollectNode(child, {}, runs);
+    }
+
+    out.push({
+      t: 'li',
+      ordered,
+      level: ctx.indent,
+      quote: ctx.quote,
+      listId,
+      task,
+      runs,
+    });
+    if (trailing.length) {
+      docxPushBlocks(trailing, { quote: ctx.quote, indent: ctx.indent + 1 }, out);
+    }
+  }
+
+  function docxPushList(listEl, ordered, ctx, out) {
+    const listId = ++docxListSeq;
+    for (const li of listEl.children) {
+      if (li.tagName.toLowerCase() === 'li') docxPushListItem(li, ordered, listId, ctx, out);
+    }
+  }
+
+  function docxPushBlocks(nodes, ctx, out) {
+    let pending = null;
+    const flush = () => {
+      if (pending && pending.length) {
+        out.push({ t: 'p', quote: ctx.quote, indent: ctx.indent, runs: pending });
+      }
+      pending = null;
+    };
+
+    for (const node of nodes) {
+      if (node.nodeType === 3) {
+        if (node.nodeValue.trim()) (pending || (pending = [])).push({ text: node.nodeValue });
+        continue;
+      }
+      if (node.nodeType !== 1) continue;
+      const tag = node.tagName.toLowerCase();
+
+      if (/^h[1-6]$/.test(tag)) {
+        flush();
+        out.push({
+          t: 'h',
+          level: Number(tag[1]),
+          quote: ctx.quote,
+          indent: ctx.indent,
+          runs: docxRunsOf(node),
+        });
+      } else if (tag === 'p') {
+        flush();
+        out.push({ t: 'p', quote: ctx.quote, indent: ctx.indent, runs: docxRunsOf(node) });
+      } else if (tag === 'ul' || tag === 'ol') {
+        flush();
+        docxPushList(node, tag === 'ol', ctx, out);
+      } else if (tag === 'li') {
+        flush();
+        docxPushListItem(node, false, ++docxListSeq, ctx, out);
+      } else if (tag === 'blockquote') {
+        flush();
+        docxPushBlocks([...node.childNodes], { quote: ctx.quote + 1, indent: ctx.indent }, out);
+      } else if (tag === 'pre') {
+        flush();
+        out.push(docxCodeBlock(node, ctx));
+      } else if (tag === 'table') {
+        flush();
+        out.push(docxTable(node, ctx));
+      } else if (tag === 'hr') {
+        flush();
+        out.push({ t: 'hr' });
+      } else if (docxIsSourceOnly(node)) {
+        flush();
+        out.push(docxCodeBlock(node, ctx));
+      } else if (DOCX_CONTAINER_TAGS.has(tag)) {
+        flush();
+        docxPushBlocks([...node.childNodes], ctx, out);
+      } else {
+        // inline element sitting straight in a block container
+        docxCollectNode(node, {}, pending || (pending = []));
+      }
+    }
+    flush();
+  }
+
+  async function buildDocxModel(doc) {
+    const stage = await renderExportStage(doc, { highlight: false, diagrams: false });
+    try {
+      docxListSeq = 0;
+      const blocks = [];
+      docxPushBlocks([...stage.childNodes], { quote: 0, indent: 0 }, blocks);
+      return { title: exportBaseName(doc), blocks };
     } finally {
       stage.remove();
     }
@@ -2604,6 +4153,14 @@
           defaultName: `${exportBaseName(doc)}.md`,
           filters: [{ name: 'Markdown', extensions: ['md'] }],
           content: doc.content || '',
+        });
+        if (saved) showToast(`已导出到 ${saved}`);
+        return;
+      }
+      if (kind === 'docx') {
+        const saved = await window.desktop.exportDocx({
+          model: await buildDocxModel(doc),
+          defaultName: `${exportBaseName(doc)}.docx`,
         });
         if (saved) showToast(`已导出到 ${saved}`);
         return;
@@ -2652,6 +4209,22 @@
         state.autosave = autosaveCheck.checked;
         store.setItem('md-autosave', state.autosave ? '1' : '0');
         showToast(state.autosave ? '已开启自动保存' : '已关闭自动保存');
+      });
+    }
+    const sessionCheck = $('#settings-session');
+    if (sessionCheck) {
+      sessionCheck.checked = state.sessionRestore;
+      sessionCheck.addEventListener('change', () => {
+        state.sessionRestore = sessionCheck.checked;
+        store.setItem('md-session-restore', state.sessionRestore ? '1' : '0');
+        if (state.sessionRestore) {
+          scheduleSessionSave();
+        } else {
+          // Turning it off must also forget what was already recorded.
+          lastSessionJson = '';
+          store.removeItem(SESSION_KEY);
+        }
+        showToast(state.sessionRestore ? '已开启会话恢复' : '已关闭会话恢复');
       });
     }
     document.addEventListener('click', (e) => {
@@ -2761,11 +4334,24 @@
       if (e.target.id === 'quickopen-overlay') closeQuickOpen();
     });
 
+    bindFindEvents();
+
     document.addEventListener('keydown', (e) => {
       const mod = e.ctrlKey || e.metaKey;
       if (mod && !e.shiftKey && e.key.toLowerCase() === 'p') {
         e.preventDefault();
         openQuickOpen();
+        return;
+      }
+      // Ctrl+F is in-document find; workspace search stays on Ctrl+Shift+F
+      if (mod && !e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        openFindPanel(false);
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'h') {
+        e.preventDefault();
+        openFindPanel(true);
         return;
       }
       // Chromium closes the whole window on Ctrl+W — take it over for tabs
@@ -2821,8 +4407,10 @@
       }
       if (e.key === 'Escape') {
         hideContextMenu();
+        hideFormatBar();
         closeQuickOpen();
         closeSearchOverlay();
+        closeFindPanel();
         if (el.folderModal && !el.folderModal.hidden) closeFolderModal();
         if (el.promptModal && !el.promptModal.hidden) el.promptModal.hidden = true;
       }
@@ -2830,6 +4418,8 @@
 
     window.addEventListener('beforeunload', (e) => {
       flushAllPanes();
+      saveSessionNow();
+      store.flushNow();
       let hasDirty = false;
       for (const doc of state.docs.values()) {
         if (isDirty(doc)) {
@@ -2855,6 +4445,8 @@
     state.sidebarCollapsed = store.getItem('md-sidebar') === '1';
     state.outlinePinned = store.getItem('md-outline-pin') === '1';
     state.autosave = store.getItem('md-autosave') === '1';
+    // Default on — only an explicit '0' disables it
+    state.sessionRestore = store.getItem('md-session-restore') !== '0';
   }
 
   // ───────── Init ─────────
@@ -2872,6 +4464,7 @@
     setupSidebarResizer();
     setupOutlineHover();
     setupWindowControls();
+    setupFormatting();
     bindEvents();
 
     if (!API_TOKEN) {
@@ -2900,6 +4493,10 @@
         window.desktop.onQueryDirty((gen) => {
           try {
             flushAllPanes();
+            // Only reliable pre-quit hook: destroy() skips beforeunload, so the
+            // session (and its scroll offsets) must be written here.
+            saveSessionNow();
+            store.flushNow();
             const dirty = [...state.docs.values()].filter(isDirty);
             // Write drafts synchronously — bypass the 800ms debounce, the app
             // may be seconds from exit.
@@ -2960,6 +4557,18 @@
       } catch {
         /* ignore */
       }
+    }
+
+    // Strictly after the workspace: session paths are workspace-relative.
+    try {
+      await restoreSession();
+    } catch {
+      /* a corrupt snapshot must never keep the editor from starting */
+    } finally {
+      sessionRestoring = false;
+      // Let the snapshot converge on what actually came back (tabs whose files
+      // disappeared were dropped above).
+      scheduleSessionSave();
     }
   }
 

@@ -12,7 +12,12 @@
     "electron:dev": "electron .",
     "pack": "electron-builder --dir",
     "dist": "electron-builder --win",
-    "dist:portable": "electron-builder --win portable"
+    "dist:portable": "electron-builder --win portable",
+    "test": "node --test test/",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
   },
   "keywords": [
     "markdown",
@@ -23,13 +28,18 @@
   ],
   "dependencies": {
     "chokidar": "^4.0.3",
+    "docx": "^9.7.1",
     "express": "^4.21.2",
     "vditor": "3.10.9",
     "ws": "^8.18.0"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
     "electron": "^34.5.8",
-    "electron-builder": "^25.1.8"
+    "electron-builder": "^25.1.8",
+    "eslint": "^9.39.5",
+    "globals": "^15.15.0",
+    "prettier": "^3.9.6"
   },
   "build": {
     "appId": "com.aibuilder.markdowedit",
@@ -45,7 +55,11 @@
       "public/**/*",
       "package.json",
       "!**/*.map",
-      "!samples/**/*"
+      "!samples/**/*",
+      "!node_modules/@types/**",
+      "!node_modules/**/*.d.ts",
+      "!node_modules/**/*.d.cts",
+      "!node_modules/**/*.d.mts"
     ],
     "extraMetadata": {
       "main": "electron/main.js"

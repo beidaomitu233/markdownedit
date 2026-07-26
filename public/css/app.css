@@ -792,12 +792,58 @@ body:not(.is-electron) .win-controls { display: none !important; }
   border: none !important;
 }
 
-/* Hide corrupted/duplicate code previews if any slip through */
-.vditor-host .vditor-wysiwyg__preview {
+/*
+ * Vditor's preview layer is what renders math, mermaid and raw HTML, so it can
+ * no longer be hidden wholesale. Inside a plain code block it is still just a
+ * duplicate frame over the editable <pre>; JS removes it (syncRenderedBlocks),
+ * these two rules make sure nothing flashes in the frame before it does.
+ */
+.vditor-host
+  .vditor-wysiwyg__block[data-type='code-block']
+  > .vditor-wysiwyg__preview:not(:has(.language-mermaid)) {
   display: none !important;
+}
+.vditor-host
+  .vditor-wysiwyg__block[data-type='code-block']:not(
+    :has(> .vditor-wysiwyg__preview .language-mermaid)
+  )
+  > pre.vditor-wysiwyg__pre {
+  display: block !important;
 }
 .vditor-host .vditor-copy {
   display: none !important;
+}
+
+/* Rendered blocks are documents, not source: no code surface around them */
+.vditor-host .vditor-wysiwyg__block[data-type='code-block']:has(.language-mermaid) {
+  background: transparent !important;
+  border: none !important;
+}
+.vditor-host .vditor-wysiwyg .language-mermaid {
+  display: block;
+  overflow-x: auto;
+  text-align: center;
+  padding: 8px 0;
+}
+.vditor-host .vditor-wysiwyg .language-mermaid svg {
+  max-width: 100%;
+  height: auto;
+}
+.vditor-host .vditor-wysiwyg__block[data-type='math-block'] {
+  margin: 1em 0;
+}
+.vditor-host .vditor-wysiwyg div.language-math {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 4px 0;
+}
+/* KaTeX ships its own colours; the editor's forced code/inline colours must not
+   bleed into the formula spans. */
+.vditor-host .vditor-wysiwyg .katex,
+.vditor-host .vditor-wysiwyg .katex * {
+  background: transparent !important;
+  border: none !important;
+  color: var(--fg) !important;
 }
 
 .vditor-host .vditor-wysiwyg h1,
@@ -1073,6 +1119,14 @@ body:not(.is-electron) .win-controls { display: none !important; }
   outline: none;
 }
 .search-card input:focus { border-color: var(--border-focus); }
+.search-card input[type="search"].invalid,
+.search-card input[type="search"].invalid:focus { border-color: var(--danger); }
+.search-opts {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
 .quiet-check {
   font-size: 12px;
   color: var(--fg-muted);
@@ -1081,6 +1135,7 @@ body:not(.is-electron) .win-controls { display: none !important; }
   gap: 6px;
 }
 .search-meta { font-size: 11px; color: var(--fg-muted); }
+.search-meta.error { color: var(--danger); }
 .search-results { overflow: auto; max-height: 48vh; }
 .search-file {
   padding: 8px 4px 2px;
@@ -1112,6 +1167,31 @@ body:not(.is-electron) .win-controls { display: none !important; }
   background: color-mix(in srgb, var(--dirty) 40%, transparent);
   color: inherit;
   border-radius: 2px;
+}
+
+/*
+ * Jump-to-result flash. The CSS Custom Highlight API paints a Range without
+ * inserting a single node into the editor, so the markdown round-trip stays
+ * byte-identical; .reveal-flash is the fallback box for engines without it and
+ * lives on .pane, outside the contenteditable.
+ */
+::highlight(md-search-hit) {
+  background: color-mix(in srgb, var(--fg-accent) 40%, transparent);
+  color: inherit;
+}
+.reveal-flash {
+  position: absolute;
+  z-index: 6;
+  pointer-events: none;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--fg-accent) 32%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--fg-accent) 45%, transparent);
+  animation: reveal-flash-out 1.6s ease forwards;
+}
+@keyframes reveal-flash-out {
+  0%,
+  60% { opacity: 1; }
+  100% { opacity: 0; }
 }
 
 .modal-card { padding: 14px 16px 16px; }
@@ -1156,6 +1236,35 @@ body:not(.is-electron) .win-controls { display: none !important; }
   justify-content: flex-end;
   gap: 4px;
   margin-top: 12px;
+}
+.text-btn.danger { color: var(--danger); }
+
+/* Crash-draft recovery: the destructive action must never be the easy one, so
+   the preview shows what would be thrown away before any button is pressed. */
+.draft-lead {
+  font-size: 13px;
+  color: var(--fg);
+  line-height: 1.6;
+}
+.draft-meta {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+.draft-preview {
+  margin-top: 10px;
+  padding: 8px 10px;
+  max-height: 32vh;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-input);
+  color: var(--fg-secondary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 .drive-list {
   display: flex;
@@ -1278,8 +1387,93 @@ body:not(.is-electron) .win-controls { display: none !important; }
   tab-size: 4;
 }
 
+/* ───────── In-document find / replace (Ctrl+F, Ctrl+H) ───────── */
+.find-panel {
+  position: fixed;
+  top: calc(var(--titlebar-height) + 6px);
+  right: 18px;
+  z-index: 95;
+  width: min(420px, calc(100vw - 36px));
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+}
+.find-panel[hidden] { display: none !important; }
+.find-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.find-row[hidden] { display: none !important; }
+.find-row input[type="text"] {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 9px;
+  font-size: 13px;
+  color: var(--fg);
+  background: var(--bg-input);
+  border: 1px solid var(--border-soft);
+  border-radius: 5px;
+  outline: none;
+}
+.find-row input[type="text"]:focus { border-color: var(--border-focus); }
+.find-row input.invalid { border-color: var(--danger); }
+.find-count {
+  flex: 0 0 auto;
+  max-width: 46%;
+  font-size: 11px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.find-btn {
+  flex: 0 0 auto;
+  height: 26px;
+  min-width: 26px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  color: var(--fg-secondary);
+  font-size: 12px;
+  line-height: 1;
+}
+.find-btn.wide { padding: 0 10px; }
+.find-btn:hover {
+  color: var(--fg);
+  background: var(--bg-hover);
+}
+.find-btn:disabled {
+  opacity: 0.4;
+  pointer-events: none;
+}
+.find-opts {
+  display: flex;
+  gap: 12px;
+  padding: 0 2px;
+}
+.find-opts .quiet-check { cursor: pointer; }
+
+/*
+ * Match painting uses the CSS Custom Highlight API: it decorates ranges
+ * without inserting a single node, so the WYSIWYG document itself is never
+ * touched — a wrong highlight can look odd but can never corrupt content.
+ */
+::highlight(md-find) {
+  background-color: color-mix(in srgb, var(--fg-accent) 28%, transparent);
+}
+::highlight(md-find-current) {
+  background-color: color-mix(in srgb, var(--dirty) 55%, transparent);
+}
+
 /* ───────── Settings: autosave row ───────── */
-.settings-autosave {
+.settings-autosave,
+.settings-check {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1287,6 +1481,10 @@ body:not(.is-electron) .win-controls { display: none !important; }
   font-size: 12px;
   color: var(--fg-secondary);
   cursor: pointer;
+}
+/* Breathing room between the popup's sections (width / autosave / session) */
+.settings-pop .settings-label:not(:first-child) {
+  margin-top: 14px;
 }
 
 /* ───────── Blocking notice (missing/stale API token) ───────── */
@@ -1351,3 +1549,58 @@ body:not(.is-electron) .win-controls { display: none !important; }
   text-overflow: ellipsis;
 }
 .quickopen-empty { padding: 12px; font-size: 12px; color: var(--fg-muted); }
+
+/* ───────── Selection format bar ───────── */
+.format-bar {
+  position: fixed;
+  z-index: 3000;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-soft);
+  box-shadow: var(--shadow);
+  user-select: none;
+}
+.format-bar[hidden] { display: none !important; }
+.format-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+.format-bar-row[hidden] { display: none !important; }
+.fb-btn {
+  min-width: 28px;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--fg-secondary);
+  background: transparent;
+  transition: background 0.12s, color 0.12s;
+}
+.fb-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.fb-btn.active,
+.fb-btn.open {
+  color: var(--fg-accent);
+  background: var(--bg-active);
+}
+.fb-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.fb-bold { font-weight: 700; }
+.fb-italic { font-style: italic; font-family: var(--font-editor); }
+.fb-inline-code { font-family: var(--font-mono); font-size: 12px; }
+/* Sub-row reads as secondary to the main actions above it */
+.fb-headings {
+  padding-top: 3px;
+  border-top: 1px solid var(--border-soft);
+}
+.fb-headings .fb-btn { font-size: 12px; }

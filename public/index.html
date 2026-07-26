@@ -41,6 +41,10 @@
           <label class="quiet-check settings-autosave">
             <input type="checkbox" id="settings-autosave" /> 修改后自动写入文件
           </label>
+          <div class="settings-label">会话恢复</div>
+          <label class="quiet-check settings-check">
+            <input type="checkbox" id="settings-session" /> 重启后恢复标签页与分栏
+          </label>
         </div>
         <!-- Window controls: only meaningful in Electron; always rendered, hidden in browser via CSS -->
         <div class="win-controls" id="win-controls" hidden>
@@ -113,10 +117,36 @@
     </footer>
   </div>
 
+  <!-- In-document find / replace (Ctrl+F, Ctrl+H) — floats over the editor -->
+  <div class="find-panel" id="find-panel" hidden>
+    <div class="find-row">
+      <input type="text" id="find-input" placeholder="查找" spellcheck="false" autocomplete="off" />
+      <span class="find-count" id="find-count"></span>
+      <button type="button" class="find-btn" id="find-prev" title="上一个 (Shift+Enter)">↑</button>
+      <button type="button" class="find-btn" id="find-next" title="下一个 (Enter)">↓</button>
+      <button type="button" class="find-btn" id="find-toggle-replace" title="显示 / 隐藏替换 (Ctrl+H)">⇅</button>
+      <button type="button" class="find-btn" id="find-close" title="关闭 (Esc)">✕</button>
+    </div>
+    <div class="find-row" id="find-replace-row" hidden>
+      <input type="text" id="find-replace-input" placeholder="替换为" spellcheck="false" autocomplete="off" />
+      <button type="button" class="find-btn wide" id="find-replace-one" title="替换当前 (Enter)">替换</button>
+      <button type="button" class="find-btn wide" id="find-replace-all" title="全部替换 (Ctrl+Enter)">全部</button>
+    </div>
+    <div class="find-opts">
+      <label class="quiet-check"><input type="checkbox" id="find-case" /> 区分大小写</label>
+      <label class="quiet-check"><input type="checkbox" id="find-word" /> 全词匹配</label>
+      <label class="quiet-check"><input type="checkbox" id="find-regex" /> 正则</label>
+    </div>
+  </div>
+
   <div class="overlay" id="search-overlay" hidden>
     <div class="overlay-card search-card">
       <input type="search" id="search-input" placeholder="在工作区中搜索…" spellcheck="false" autocomplete="off" />
-      <label class="quiet-check"><input type="checkbox" id="search-case" /> 区分大小写</label>
+      <div class="search-opts">
+        <label class="quiet-check"><input type="checkbox" id="search-case" /> 区分大小写</label>
+        <label class="quiet-check"><input type="checkbox" id="search-word" /> 全词匹配</label>
+        <label class="quiet-check"><input type="checkbox" id="search-regex" /> 正则表达式</label>
+      </div>
       <div class="search-meta" id="search-meta"></div>
       <div class="search-results" id="search-results"></div>
     </div>
@@ -155,6 +185,20 @@
       <div class="modal-actions">
         <button type="button" class="text-btn muted" id="prompt-cancel">取消</button>
         <button type="button" class="text-btn" id="prompt-ok">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="overlay" id="draft-modal" hidden>
+    <div class="overlay-card modal-card">
+      <div class="modal-head"><span>发现未保存的草稿</span></div>
+      <div class="draft-lead" id="draft-lead"></div>
+      <div class="draft-meta" id="draft-meta"></div>
+      <pre class="draft-preview" id="draft-preview"></pre>
+      <div class="modal-actions">
+        <button type="button" class="text-btn danger" id="draft-discard">丢弃草稿</button>
+        <button type="button" class="text-btn muted" id="draft-later">暂不恢复</button>
+        <button type="button" class="text-btn" id="draft-restore">恢复草稿</button>
       </div>
     </div>
   </div>

@@ -4,6 +4,7 @@ const fsp = require('fs/promises');
 const fs = require('fs');
 const http = require('http');
 const crypto = require('crypto');
+const vm = require('vm');
 const { WebSocketServer } = require('ws');
 const chokidar = require('chokidar');
 
@@ -208,6 +209,9 @@ function startWatcher(root) {
 
   const notify = (event, filePath) => {
     try {
+      // The search file list is derived from the tree — anything that adds or
+      // removes an entry must drop it (plain `change` is revalidated by mtime).
+      if (event !== 'change') invalidateSearchFileList();
       const rel = path.relative(root, filePath).split(path.sep).join('/');
       if (!rel || rel.startsWith('..')) return;
       broadcast({ type: 'fs', event, path: rel });
@@ -223,7 +227,170 @@ function startWatcher(root) {
   watcher.on('unlinkDir', (p) => notify('unlinkDir', p));
 }
 
-async function walkFiles(dirAbs, acc = []) {
+// ---------- search index ----------
+
+/*
+ * Search used to re-walk the whole tree and re-read every file on each
+ * keystroke (the overlay fires one request per 280ms of typing). Two caches
+ * remove almost all of that work without adding a dependency:
+ *   - the candidate file list, dropped whenever the watcher sees the tree
+ *     change (plus a TTL so an unwatched workspace still recovers);
+ *   - file text, keyed by (mtime, size), so revalidating costs one stat.
+ */
+const SEARCH_MAX_FILE_BYTES = 2 * 1024 * 1024;
+const SEARCH_TEXT_CACHE_BYTES = 24 * 1024 * 1024;
+const SEARCH_READ_CONCURRENCY = 16;
+const SEARCH_BUDGET_MS = 5000;
+const SEARCH_FILE_LIST_TTL_MS = 30000;
+const REGEX_FILE_TIMEOUT_MS = 300;
+const SEARCH_MAX_HITS_PER_LINE = 8;
+const SEARCH_PREVIEW_MAX = 240;
+
+/** @type {{root: string, key: string, files: string[], at: number}|null} */
+let searchFileList = null;
+/** @type {Map<string, {mtimeMs: number, size: number, text: string|null}>} */
+const searchTextCache = new Map();
+let searchTextCacheBytes = 0;
+/** @type {{root: string, mtimeMs: number, rules: Array<object>}|null} */
+let gitignoreCache = null;
+
+function invalidateSearchFileList() {
+  searchFileList = null;
+}
+
+function resetSearchCaches() {
+  searchFileList = null;
+  searchTextCache.clear();
+  searchTextCacheBytes = 0;
+  gitignoreCache = null;
+}
+
+function cacheSearchText(abs, st, text) {
+  const prev = searchTextCache.get(abs);
+  if (prev) {
+    searchTextCacheBytes -= prev.text ? prev.text.length * 2 : 0;
+    searchTextCache.delete(abs);
+  }
+  searchTextCache.set(abs, { mtimeMs: st.mtimeMs, size: st.size, text });
+  searchTextCacheBytes += text ? text.length * 2 : 0;
+  // Map iterates in insertion order, so evicting from the front is plain FIFO
+  for (const key of searchTextCache.keys()) {
+    if (searchTextCacheBytes <= SEARCH_TEXT_CACHE_BYTES || key === abs) break;
+    const gone = searchTextCache.get(key);
+    searchTextCacheBytes -= gone.text ? gone.text.length * 2 : 0;
+    searchTextCache.delete(key);
+  }
+}
+
+/** File text for search, or null when the file must be skipped (binary/huge). */
+async function readSearchText(abs) {
+  let st;
+  try {
+    st = await fsp.stat(abs);
+  } catch {
+    return null;
+  }
+  if (!st.isFile()) return null;
+  const cached = searchTextCache.get(abs);
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached.text;
+
+  let text = null;
+  if (st.size > 0 && st.size <= SEARCH_MAX_FILE_BYTES) {
+    try {
+      const buf = await fsp.readFile(abs);
+      // A NUL byte in the first 8 KiB is the cheap, universal "binary" tell.
+      // Deciding on the Buffer avoids decoding megabytes of garbage as UTF-8.
+      if (!buf.subarray(0, 8192).includes(0)) text = buf.toString('utf8');
+    } catch {
+      text = null;
+    }
+  }
+  // Skipped files are cached too: the decision then costs a stat, not a read.
+  cacheSearchText(abs, st, text);
+  return text;
+}
+
+/**
+ * Minimal .gitignore support (workspace root only) — enough to keep dist/,
+ * out/, coverage/ … out of a search without pulling in a glob dependency.
+ * Syntax this cannot represent faithfully (character classes) is dropped
+ * rather than guessed at, so a rule can never hide more than git would.
+ */
+function compileGitignoreRule(line) {
+  let pattern = line.trim();
+  if (!pattern || pattern.startsWith('#')) return null;
+  const negate = pattern.startsWith('!');
+  if (negate) pattern = pattern.slice(1);
+  const dirOnly = pattern.endsWith('/');
+  if (dirOnly) pattern = pattern.replace(/\/+$/, '');
+  if (!pattern || pattern.includes('[')) return null;
+  // A slash anywhere but the tail anchors the pattern to the workspace root
+  const rooted = pattern.includes('/');
+  if (pattern.startsWith('/')) pattern = pattern.slice(1);
+
+  let src = '';
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === '*' && pattern[i + 1] === '*') {
+      i++;
+      if (pattern[i + 1] === '/') {
+        i++;
+        src += '(?:.*/)?';
+      } else {
+        src += '.*';
+      }
+    } else if (ch === '*') {
+      src += '[^/]*';
+    } else if (ch === '?') {
+      src += '[^/]';
+    } else {
+      src += ch.replace(/[.+^${}()|\\]/g, '\\$&');
+    }
+  }
+  try {
+    // Trailing (?:/.*)? so an ignored directory also swallows its contents
+    return { re: new RegExp(`${rooted ? '^' : '^(?:.*/)?'}${src}(?:/.*)?$`), dirOnly, negate };
+  } catch {
+    return null;
+  }
+}
+
+async function loadGitignoreRules(root) {
+  const file = path.join(root, '.gitignore');
+  let st = null;
+  try {
+    st = await fsp.stat(file);
+  } catch {
+    /* no .gitignore — nothing to honour */
+  }
+  const mtimeMs = st ? st.mtimeMs : 0;
+  if (gitignoreCache && gitignoreCache.root === root && gitignoreCache.mtimeMs === mtimeMs) {
+    return gitignoreCache.rules;
+  }
+  let rules = [];
+  if (st) {
+    try {
+      const txt = await fsp.readFile(file, 'utf8');
+      rules = txt.split(/\r?\n/).map(compileGitignoreRule).filter(Boolean);
+    } catch {
+      rules = [];
+    }
+  }
+  gitignoreCache = { root, mtimeMs, rules };
+  return rules;
+}
+
+function isGitignored(rules, rel, isDir) {
+  let ignored = false;
+  for (const rule of rules) {
+    if (rule.dirOnly && !isDir) continue;
+    if (!rule.re.test(rel)) continue;
+    ignored = !rule.negate; // last matching rule wins, same as git
+  }
+  return ignored;
+}
+
+async function walkFiles(dirAbs, rules, acc = []) {
   let entries;
   try {
     entries = await fsp.readdir(dirAbs, { withFileTypes: true });
@@ -235,15 +402,151 @@ async function walkFiles(dirAbs, acc = []) {
     if (ent.name === 'node_modules') continue;
     const full = path.join(dirAbs, ent.name);
     if (ent.isDirectory()) {
-      await walkFiles(full, acc);
+      if (rules.length && isGitignored(rules, toRel(full), true)) continue;
+      await walkFiles(full, rules, acc);
     } else {
       const ext = path.extname(ent.name).toLowerCase();
-      if (TEXT_EXTS.has(ext) || ext === '') {
-        acc.push(full);
-      }
+      if (!TEXT_EXTS.has(ext) && ext !== '') continue;
+      if (rules.length && isGitignored(rules, toRel(full), false)) continue;
+      acc.push(full);
     }
   }
   return acc;
+}
+
+async function getSearchFiles(root, useGitignore) {
+  const key = useGitignore ? 'gitignore' : 'all';
+  if (
+    searchFileList &&
+    searchFileList.root === root &&
+    searchFileList.key === key &&
+    Date.now() - searchFileList.at < SEARCH_FILE_LIST_TTL_MS
+  ) {
+    return searchFileList.files;
+  }
+  const rules = useGitignore ? await loadGitignoreRules(root) : [];
+  const files = await walkFiles(root, rules, []);
+  searchFileList = { root, key, files, at: Date.now() };
+  return files;
+}
+
+// ---------- search matching ----------
+
+/**
+ * Match spans per line, as [lineIndex, lineText, [[start, length], …]].
+ * Deliberately free of closure references: the exact same source is
+ * re-instantiated inside a vm context by scanTextGuarded().
+ */
+function scanText(content, re, maxLines, maxPerLine) {
+  re.lastIndex = 0;
+  // One pass over the whole file first. Most files do not match at all, and
+  // splitting every one of them into lines is what made search slow.
+  if (!re.test(content)) return [];
+  var lines = content.split(/\r?\n/);
+  var out = [];
+  for (var i = 0; i < lines.length && out.length < maxLines; i++) {
+    var line = lines[i];
+    re.lastIndex = 0;
+    var spans = [];
+    var m;
+    while ((m = re.exec(line)) !== null) {
+      if (m[0].length === 0) {
+        // Zero-width patterns (^, a*) never advance lastIndex on their own
+        re.lastIndex++;
+        continue;
+      }
+      spans.push([m.index, m[0].length]);
+      if (spans.length >= maxPerLine) break;
+    }
+    if (spans.length) out.push([i, line, spans]);
+  }
+  return out;
+}
+
+/*
+ * A user-supplied regex can backtrack catastrophically and there is no way to
+ * abort a RegExp once V8 has entered it — a single bad pattern would wedge the
+ * whole server. Running the scan through vm.Script lets V8's execution
+ * termination fire on a timeout (verified against /(a+)+b/ on a 40-char line),
+ * so the worst case is a skipped file. Literal/whole-word searches build their
+ * pattern from escaped input, cannot blow up, and stay on the direct path.
+ */
+const SCAN_SETUP = new vm.Script(`var __scan = ${scanText.toString()};`);
+const SCAN_CALL = new vm.Script('__out = __scan(__content, __re, __maxLines, __maxPerLine);');
+let scanContext = null;
+
+function scanTextGuarded(content, re, maxLines, maxPerLine) {
+  if (!scanContext) {
+    scanContext = vm.createContext({});
+    SCAN_SETUP.runInContext(scanContext);
+  }
+  const ctx = scanContext;
+  ctx.__content = content;
+  ctx.__re = re;
+  ctx.__maxLines = maxLines;
+  ctx.__maxPerLine = maxPerLine;
+  try {
+    SCAN_CALL.runInContext(ctx, { timeout: REGEX_FILE_TIMEOUT_MS });
+  } catch {
+    // Terminated mid-execution: the context is not guaranteed sane, drop it
+    scanContext = null;
+    const err = new Error('regex timeout');
+    err.code = 'REGEX_TIMEOUT';
+    throw err;
+  }
+  const out = ctx.__out;
+  ctx.__content = '';
+  ctx.__out = null;
+  return out;
+}
+
+function escapeRegExpSource(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * `\b` only yields a boundary next to an ASCII word character, so wrapping a
+ * CJK query in it would match nothing at all instead of "the whole word".
+ * For a literal query the edge characters are known, so pin only the sides
+ * where a boundary can actually exist; a raw regex has to take \b on both.
+ */
+function withWordBoundaries(source, literal) {
+  if (literal === null) return `\\b(?:${source})\\b`;
+  const head = /[A-Za-z0-9_]/.test(literal[0]) ? '\\b' : '';
+  const tail = /[A-Za-z0-9_]/.test(literal[literal.length - 1]) ? '\\b' : '';
+  return `${head}(?:${source})${tail}`;
+}
+
+function buildSearchRegExp(q, { regex, word, caseSensitive }) {
+  let source = regex ? q : escapeRegExpSource(q);
+  if (word) source = withWordBoundaries(source, regex ? null : q);
+  try {
+    return new RegExp(source, caseSensitive ? 'g' : 'gi');
+  } catch (e) {
+    const err = new Error(`无效的正则表达式：${e.message}`);
+    err.status = 400;
+    throw err;
+  }
+}
+
+/**
+ * Preview text plus the match offsets *inside that preview*, so the client can
+ * highlight without re-deriving the pattern (which it cannot do correctly in
+ * regex mode). Long lines are windowed around the first match.
+ */
+function buildSearchPreview(line, spans) {
+  const lead = line.length - line.trimStart().length;
+  const trimmed = line.trim();
+  const first = spans[0][0] - lead;
+  const offset = first > SEARCH_PREVIEW_MAX - 80 ? Math.max(0, first - 60) : 0;
+  const preview = trimmed.slice(offset, offset + SEARCH_PREVIEW_MAX);
+  const ranges = [];
+  for (const span of spans) {
+    const start = span[0] - lead - offset;
+    if (start < 0 || start >= preview.length) continue;
+    ranges.push([start, Math.min(span[1], preview.length - start)]);
+  }
+  return { preview, previewOffset: offset, ranges };
 }
 
 // ---------- API ----------
@@ -481,57 +784,113 @@ app.post('/api/upload', async (req, res) => {
   }
 });
 
-/** Global text search across workspace */
+/**
+ * Global text search across the workspace.
+ * Query: q, case=1 (case sensitive), regex=1, word=1 (whole word),
+ *        limit, gitignore=0 (do not honour the root .gitignore).
+ */
 app.get('/api/search', async (req, res) => {
+  const startedAt = Date.now();
   try {
-    if (!workspaceRoot) return res.json({ results: [] });
+    if (!workspaceRoot) return res.json({ query: '', count: 0, results: [] });
     const q = String(req.query.q || '').trim();
-    if (!q) return res.json({ results: [] });
-    if (q.length > 200) return res.status(400).json({ error: 'Query too long' });
+    if (!q) return res.json({ query: '', count: 0, results: [] });
+    // Also the first line of defence against a pathological pattern
+    if (q.length > 200) return res.status(400).json({ error: '搜索内容过长（最多 200 字符）' });
 
     const caseSensitive = req.query.case === '1';
+    const useRegex = req.query.regex === '1';
+    const wholeWord = req.query.word === '1';
+    const useGitignore = req.query.gitignore !== '0';
     const maxResults = Math.min(parseInt(req.query.limit, 10) || 200, 500);
-    const files = await walkFiles(workspaceRoot);
+    const re = buildSearchRegExp(q, { regex: useRegex, word: wholeWord, caseSensitive });
+
+    const files = await getSearchFiles(workspaceRoot, useGitignore);
+    const deadline = startedAt + SEARCH_BUDGET_MS;
     const results = [];
-    const needle = caseSensitive ? q : q.toLowerCase();
+    let scanned = 0;
+    let timedOut = 0;
+    let truncated = false;
 
-    for (const fileAbs of files) {
-      if (results.length >= maxResults) break;
-      const ext = path.extname(fileAbs).toLowerCase();
-      // Prefer markdown; still allow others but skip huge binaries by size
-      let content;
-      try {
-        const st = await fsp.stat(fileAbs);
-        if (st.size > 2 * 1024 * 1024) continue;
-        content = await fsp.readFile(fileAbs, 'utf8');
-      } catch {
-        continue;
+    batches: for (let i = 0; i < files.length; i += SEARCH_READ_CONCURRENCY) {
+      if (Date.now() > deadline) {
+        truncated = true;
+        break;
       }
-      // skip if binary-ish
-      if (content.includes('\u0000')) continue;
+      const batch = files.slice(i, i + SEARCH_READ_CONCURRENCY);
+      // Reads are the bottleneck and they are independent — overlap them, but
+      // in bounded batches so a huge workspace cannot exhaust the fd table.
+      const texts = await Promise.all(batch.map(readSearchText));
 
-      const lines = content.split(/\r?\n/);
-      const rel = toRel(fileAbs);
-      for (let i = 0; i < lines.length; i++) {
-        if (results.length >= maxResults) break;
-        const line = lines[i];
-        const hay = caseSensitive ? line : line.toLowerCase();
-        const idx = hay.indexOf(needle);
-        if (idx === -1) continue;
-        results.push({
-          path: rel,
-          name: path.basename(fileAbs),
-          line: i + 1,
-          column: idx + 1,
-          preview: line.trim().slice(0, 240),
-          ext,
-        });
+      for (let b = 0; b < batch.length; b++) {
+        const content = texts[b];
+        if (content === null) continue;
+        scanned++;
+
+        let hits;
+        try {
+          hits = useRegex
+            ? scanTextGuarded(content, re, maxResults, SEARCH_MAX_HITS_PER_LINE)
+            : scanText(content, re, maxResults, SEARCH_MAX_HITS_PER_LINE);
+        } catch (err) {
+          if (err.code === 'REGEX_TIMEOUT') {
+            timedOut++;
+            continue;
+          }
+          throw err;
+        }
+        if (!hits || !hits.length) continue;
+
+        const abs = batch[b];
+        const rel = toRel(abs);
+        const name = path.basename(abs);
+        const ext = path.extname(abs).toLowerCase();
+        // How many times this exact text already matched earlier in the file.
+        // The client uses it to pick the right occurrence in the rendered DOM,
+        // which has no line numbers to aim at.
+        const occurrences = new Map();
+
+        for (const hit of hits) {
+          const line = hit[1];
+          const spans = hit[2];
+          const match = line.substr(spans[0][0], spans[0][1]);
+          const key = caseSensitive ? match : match.toLowerCase();
+          const occ = occurrences.get(key) || 0;
+          occurrences.set(key, occ + spans.length);
+
+          const preview = buildSearchPreview(line, spans);
+          results.push({
+            path: rel,
+            name,
+            ext,
+            line: hit[0] + 1,
+            column: spans[0][0] + 1,
+            match,
+            occ,
+            preview: preview.preview,
+            previewOffset: preview.previewOffset,
+            ranges: preview.ranges,
+          });
+          if (results.length >= maxResults) {
+            truncated = true;
+            break batches;
+          }
+        }
       }
     }
 
-    res.json({ query: q, count: results.length, results });
+    res.json({
+      query: q,
+      count: results.length,
+      results,
+      truncated,
+      timedOut,
+      scanned,
+      files: files.length,
+      elapsed: Date.now() - startedAt,
+    });
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    res.status(e.status || 500).json({ error: e.message });
   }
 });
 
