@@ -78,6 +78,56 @@ button {
   position: relative;
 }
 
+/* ─── Local history dialog ─── */
+.history-card {
+  width: min(860px, 94vw);
+  max-height: 84vh;
+  padding: 14px 16px 12px;
+}
+.history-body {
+  display: grid;
+  grid-template-columns: 200px 1fr;
+  gap: 12px;
+  min-height: 0;
+  overflow: hidden;
+}
+.history-list {
+  overflow: auto;
+  max-height: 60vh;
+  padding-right: 4px;
+  border-right: 1px solid var(--border-soft);
+}
+.history-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 6px;
+  text-align: left;
+  color: var(--fg-secondary);
+}
+.history-item:hover { background: var(--bg-hover); color: var(--fg); }
+.history-item.active { background: var(--bg-active); color: var(--fg); }
+.history-when { font-size: 13px; }
+.history-size { font-size: 11px; color: var(--fg-muted); }
+.history-preview {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 60vh;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-input);
+  color: var(--fg-secondary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 /* ─── Settings dialog ─── */
 .settings-card {
   width: min(460px, 92vw);

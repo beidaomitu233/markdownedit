@@ -90,6 +90,7 @@
     confirmLead: $('#confirm-lead'),
     confirmDetail: $('#confirm-detail'),
     settingsModal: $('#settings-modal'),
+    historyModal: $('#history-modal'),
     paletteOverlay: $('#palette-overlay'),
     paletteInput: $('#palette-input'),
     paletteList: $('#palette-list'),
@@ -528,6 +529,140 @@
       return null;
     }
     return denormalizeAssetUrls(pane.activePath, v);
+  }
+
+  // ───────── Local history ─────────
+  /*
+   * Versions of a file as it was before each save. Deliberately separate from
+   * crash drafts: a draft is unsaved work that must survive a crash, history is
+   * saved work that a later save replaced. The two protect against different
+   * accidents and neither substitutes for the other.
+   */
+  function historyKey(docPath) {
+    return `md-history:${state.workspace || ''}:${docPath}`;
+  }
+
+  function historyAvailable() {
+    return isDesktopApp() && typeof window.desktop.historyWrite === 'function';
+  }
+
+  function writeHistory(doc, content) {
+    if (!historyAvailable() || !doc || !content) return;
+    window.desktop.historyWrite(historyKey(doc.path), content).catch(() => {});
+  }
+
+  const history = { path: null, items: [], index: -1, content: '' };
+
+  function formatWhen(ms) {
+    const d = new Date(Number(ms) || 0);
+    if (isNaN(d)) return '未知时间';
+    const pad = (n) => String(n).padStart(2, '0');
+    const today = new Date();
+    const sameDay =
+      d.getFullYear() === today.getFullYear() &&
+      d.getMonth() === today.getMonth() &&
+      d.getDate() === today.getDate();
+    const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    return sameDay ? `今天 ${time}` : `${d.getMonth() + 1}月${d.getDate()}日 ${time}`;
+  }
+
+  async function openHistory() {
+    const doc = getActiveDoc();
+    if (!doc) {
+      showToast('请先打开一个文档', 'warn');
+      return;
+    }
+    if (!historyAvailable()) {
+      showToast('本地历史需要在桌面版中使用', 'warn');
+      return;
+    }
+    flushAllPanes();
+    history.path = doc.path;
+    history.items = await window.desktop.historyList(historyKey(doc.path)).catch(() => []);
+    history.index = history.items.length ? 0 : -1;
+    history.content = '';
+    if (el.historyModal) el.historyModal.hidden = false;
+    $('#history-title').textContent = `本地历史 — ${doc.name}`;
+    renderHistoryList();
+    if (history.index >= 0) await selectHistory(0);
+    else {
+      $('#history-preview').textContent =
+        '这个文件还没有历史版本。每次保存都会把被覆盖掉的那一版存进来（最多 30 版）。';
+      $('#history-restore').disabled = true;
+    }
+  }
+
+  function closeHistory() {
+    if (el.historyModal) el.historyModal.hidden = true;
+  }
+
+  function renderHistoryList() {
+    const list = $('#history-list');
+    if (!list) return;
+    list.innerHTML = '';
+    history.items.forEach((item, i) => {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'history-item' + (i === history.index ? ' active' : '');
+      const when = document.createElement('span');
+      when.className = 'history-when';
+      when.textContent = formatWhen(item.savedAt);
+      const size = document.createElement('span');
+      size.className = 'history-size';
+      size.textContent = `${Math.max(1, Math.round(item.size / 1024))} KB`;
+      row.appendChild(when);
+      row.appendChild(size);
+      row.addEventListener('click', () => selectHistory(i));
+      list.appendChild(row);
+    });
+  }
+
+  async function selectHistory(i) {
+    const item = history.items[i];
+    if (!item) return;
+    history.index = i;
+    renderHistoryList();
+    const text = await window.desktop.historyRead(historyKey(history.path), item.id).catch(() => null);
+    history.content = typeof text === 'string' ? text : '';
+    // textContent, never innerHTML: this is arbitrary file content
+    $('#history-preview').textContent = history.content || '（这一版读不出来了）';
+    $('#history-restore').disabled = !history.content;
+  }
+
+  /**
+   * Put the selected version into the editor and leave it dirty. Writing it
+   * straight to disk would replace the current file with no way back short of
+   * another history entry — this way the user reads it first and presses Ctrl+S.
+   */
+  function restoreHistory() {
+    const doc = history.path ? state.docs.get(history.path) : null;
+    if (!doc || !history.content) return;
+    doc.content = history.content;
+    let owner = null;
+    for (const pane of state.panes) {
+      if (pane.activePath !== doc.path) continue;
+      initVditor(pane, doc.content);
+      owner = owner || pane;
+    }
+    if (owner) doc.editedInPaneId = owner.id;
+    else {
+      openFile(doc.path).catch(() => {});
+    }
+    renderAllTabs();
+    refreshTreeMarkers();
+    updateStatus();
+    updateOutline();
+    el.btnSave.disabled = !isDirty(doc);
+    closeHistory();
+    showToast('已把这一版放回编辑器，确认无误后按 Ctrl+S 写入文件', 'success', 6000);
+  }
+
+  function bindHistoryDialog() {
+    $('#history-close')?.addEventListener('click', closeHistory);
+    $('#history-restore')?.addEventListener('click', restoreHistory);
+    el.historyModal?.addEventListener('mousedown', (e) => {
+      if (e.target === el.historyModal) closeHistory();
+    });
   }
 
   // ───────── Save guard (round-trip safety) ─────────
@@ -2966,10 +3101,14 @@
           bom: !!doc.bom,
         }),
       });
+      // Archive what this write replaced, not what it wrote: the new text is now
+      // the file, so the version worth keeping is the one that just disappeared.
+      const replaced = doc.savedContent;
       doc.savedContent = sent;
       doc.mtime = res.mtime;
       doc.externalNotice = false;
       doc.autosavePaused = false;
+      if (replaced && replaced !== sent) writeHistory(doc, replaced);
       if (!isDirty(doc)) clearDraft(doc.path);
       else writeDraft(doc);
       const active = getActiveDoc();
@@ -4513,6 +4652,9 @@
       case 'settings':
         openSettings();
         break;
+      case 'history':
+        openHistory();
+        break;
       case 'palette':
         openPalette();
         break;
@@ -5920,6 +6062,7 @@
       hint: 'Ctrl+\\',
       run: () => applyTheme(state.theme === 'dark' ? 'light' : 'dark'),
     },
+    { id: 'history', title: '本地历史（查看被保存覆盖掉的旧版本）', run: openHistory },
     { id: 'force-rich', title: '强制以富文本方式打开当前文件（大文件）', run: forceRichEdit },
     { id: 'zoom-in', title: '放大正文', hint: 'Ctrl+=', run: () => stepZoom(1) },
     { id: 'zoom-out', title: '缩小正文', hint: 'Ctrl+-', run: () => stepZoom(-1) },
@@ -6062,6 +6205,7 @@
       applyTheme(state.theme === 'dark' ? 'light' : 'dark')
     );
     bindSettingsDialog();
+    bindHistoryDialog();
     bindPalette();
     $('#btn-toggle-sidebar')?.addEventListener('click', toggleSidebar);
     $('#btn-save')?.addEventListener('click', () => saveActive());
@@ -6287,6 +6431,7 @@
         closeSearchOverlay();
         closeFindPanel();
         closeSettings();
+        closeHistory();
         if (el.folderModal && !el.folderModal.hidden) closeFolderModal();
         if (el.promptModal && !el.promptModal.hidden) el.promptModal.hidden = true;
       }

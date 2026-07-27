@@ -15,6 +15,7 @@
     "dist:portable": "electron-builder --win portable",
     "test": "node --test test/",
     "check:ui": "node scripts/ui-check.js",
+    "make:icon": "node scripts/make-icon.js",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
@@ -79,6 +80,7 @@
       }
     ],
     "win": {
+      "icon": "build/icon.ico",
       "target": [
         {
           "target": "nsis",

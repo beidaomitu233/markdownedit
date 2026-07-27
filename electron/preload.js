@@ -20,6 +20,10 @@ contextBridge.exposeInMainWorld('desktop', {
   draftRead: (key) => ipcRenderer.invoke('desktop:draftRead', key),
   draftDelete: (key) => ipcRenderer.invoke('desktop:draftDelete', key),
   draftList: () => ipcRenderer.invoke('desktop:draftList'),
+  // Local history: each save archives the version it replaced
+  historyWrite: (key, content) => ipcRenderer.invoke('desktop:historyWrite', { key, content }),
+  historyList: (key) => ipcRenderer.invoke('desktop:historyList', key),
+  historyRead: (key, id) => ipcRenderer.invoke('desktop:historyRead', { key, id }),
   // Quit handshakes carry a generation id so a late reply from a timed-out
   // round is never mistaken for the answer to the current one.
   onQueryDirty: (callback) => {

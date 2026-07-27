@@ -203,6 +203,27 @@
   </div>
 
   <!--
+    Local history: the versions a save replaced. Restoring only fills the editor
+    and leaves it dirty — writing straight to disk would replace the current file
+    with no way back except another history entry.
+  -->
+  <div class="overlay" id="history-modal" hidden>
+    <div class="overlay-card history-card">
+      <div class="modal-head">
+        <span id="history-title">本地历史</span>
+        <button type="button" class="ghost-btn" id="history-close" title="关闭 (Esc)">✕</button>
+      </div>
+      <div class="history-body">
+        <div class="history-list" id="history-list"></div>
+        <pre class="history-preview" id="history-preview"></pre>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="text-btn" id="history-restore" disabled>放回编辑器</button>
+      </div>
+    </div>
+  </div>
+
+  <!--
     Settings. Used to be a 180px popover with one control (content width) and
     three checkboxes bolted on underneath; typography and image placement had no
     UI at all. Grouped by what the reader is changing, and every control writes

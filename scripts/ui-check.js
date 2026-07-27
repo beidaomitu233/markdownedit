@@ -1066,6 +1066,89 @@ async function checkRobustness() {
   });
 }
 
+async function checkLocalHistory() {
+  await check('history: each save archives the version it replaced', async () => {
+    await cdp.openFile(client, 'target.md');
+    // Two rounds of "edit, save", so there should be two archived versions:
+    // the original, and the one the second save replaced.
+    for (const word of ['第一次', '第二次']) {
+      const caret = await client.evaluate(`
+        const p = document.querySelector('pre.vditor-reset p');
+        const r = p.getBoundingClientRect();
+        return { x: r.left + 6, y: r.top + r.height / 2 };
+      `);
+      await client.mouse(caret.x, caret.y);
+      await client.type(word === '第一次' ? 'AA' : 'BB');
+      await cdp.sleep(900);
+      await client.key('s', { modifiers: 2, code: 'KeyS', keyCode: 83 });
+      await client.waitFor(
+        `(() => {
+          const tab = [...document.querySelectorAll('.pane .tab')]
+            .find((t) => t.title.startsWith('target.md'));
+          return tab && !tab.classList.contains('dirty') ? 'saved' : null;
+        })()`,
+        8000,
+        `save ${word}`
+      );
+      await cdp.sleep(400);
+    }
+
+    await client.key('P', { code: 'KeyP', keyCode: 80, modifiers: 10 });
+    await client.waitFor(`!document.getElementById('palette-overlay').hidden || null`, 5000);
+    await client.evaluate(`
+      const input = document.getElementById('palette-input');
+      input.value = '本地历史';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    `);
+    await client.waitFor(
+      `document.querySelectorAll('#palette-list .quickopen-item').length === 1 || null`,
+      4000
+    );
+    await client.key('Enter', { code: 'Enter', keyCode: 13 });
+    const opened = await client.waitFor(
+      `(() => {
+        const modal = document.getElementById('history-modal');
+        if (!modal || modal.hidden) return null;
+        const rows = document.querySelectorAll('#history-list .history-item').length;
+        // The preview is filled by an async read after the list renders
+        const preview = document.getElementById('history-preview').textContent;
+        return rows >= 2 && preview ? { rows, preview } : null;
+      })()`,
+      10000,
+      'the history dialog lists at least two versions and previews the newest'
+    );
+    // Newest first, and the newest archived version is the one with only the
+    // first edit in it — the current file (both edits) is not in history.
+    assert(
+      opened.preview.includes('AA') && !opened.preview.includes('BB'),
+      `unexpected newest snapshot: ${JSON.stringify(opened.preview.slice(0, 60))}`
+    );
+
+    // Restoring must fill the editor and leave it dirty, not write to disk
+    await client.clickSelector('#history-restore');
+    const restored = await client.waitFor(
+      `(() => {
+        const modal = document.getElementById('history-modal');
+        if (!modal.hidden) return null;
+        const surface = document.querySelector('pre.vditor-reset');
+        const tab = [...document.querySelectorAll('.pane .tab')]
+          .find((t) => t.title.startsWith('target.md'));
+        if (!surface || !tab) return null;
+        const text = surface.textContent;
+        return text.includes('AA') && !text.includes('BB') && tab.classList.contains('dirty')
+          ? 'editor holds the old version, tab dirty'
+          : null;
+      })()`,
+      10000,
+      'restore fills the editor and leaves it unsaved'
+    );
+    const onDisk = await fsp.readFile(path.join(currentWorkspace, 'target.md'), 'utf8');
+    assert(onDisk.includes('BB'), 'restore must not have written to disk on its own');
+    return `${opened.rows} versions · ${restored} · file on disk untouched`;
+  });
+}
+
 async function checkTreeFileOps() {
   await check('tree: dragging a file onto a folder moves it on disk', async () => {
     // Open it first: the point of the check is that the open tab follows the
@@ -1388,6 +1471,7 @@ async function main() {
       checkPalette,
       checkCopyRich,
       checkRobustness,
+      checkLocalHistory,
       // Last: it moves fixture files around and switches workspace
       checkTreeFileOps,
     ]) {

@@ -66,6 +66,10 @@ function createMenu() {
         },
         { type: 'separator' },
         {
+          label: '本地历史…',
+          click: () => mainWindow?.webContents.send('desktop:command', 'history'),
+        },
+        {
           label: '设置…',
           accelerator: 'CmdOrCtrl+,',
           click: () => mainWindow?.webContents.send('desktop:command', 'settings'),
@@ -281,6 +285,9 @@ async function createWindow() {
     show: false,
     backgroundColor: '#1a212c',
     title: 'Markdown',
+    // Packaged builds take the icon from the executable; an unpackaged run would
+    // otherwise show Electron's own logo in the taskbar.
+    icon: path.join(__dirname, '..', 'build', 'icon.png'),
     frame: false, // no system title bar — custom min/max/close
     titleBarStyle: 'hidden',
     autoHideMenuBar: true,
@@ -596,6 +603,69 @@ ipcMain.handle('desktop:draftList', async () => {
     }
   }
   return out;
+});
+
+/*
+ * Local history.
+ *
+ * Each save archives the version that was on disk *before* it — the newest text
+ * is already in the file, so what is worth keeping is what it replaced. That is
+ * the case this exists for: an edit (or a bad find-and-replace, or an accepted
+ * round-trip warning) went to disk and the previous wording is gone.
+ *
+ * One file per snapshot, named by timestamp, under a directory hashed from
+ * workspace + relative path. Listing is therefore a readdir plus a stat, with no
+ * need to open — that matters when a document has thirty revisions of 200 KB.
+ */
+const HISTORY_DIR = () => path.join(app.getPath('userData'), 'history');
+const HISTORY_KEEP = 30;
+const HISTORY_MAX_BYTES = 2 * 1024 * 1024;
+
+const historyDirFor = (key) =>
+  path.join(HISTORY_DIR(), crypto.createHash('sha1').update(String(key)).digest('hex'));
+
+ipcMain.handle('desktop:historyWrite', async (_event, { key, content } = {}) => {
+  if (!key || typeof content !== 'string' || !content) return false;
+  if (Buffer.byteLength(content, 'utf8') > HISTORY_MAX_BYTES) return false;
+  const dir = historyDirFor(key);
+  await fsp.mkdir(dir, { recursive: true });
+
+  let names = await fsp.readdir(dir).catch(() => []);
+  names = names.filter((n) => n.endsWith('.snap')).sort();
+  // Identical to the newest snapshot? Nothing changed worth recording.
+  if (names.length) {
+    const newest = path.join(dir, names[names.length - 1]);
+    const prev = await fsp.readFile(newest, 'utf8').catch(() => null);
+    if (prev === content) return false;
+  }
+  await writeFileAtomic(path.join(dir, `${Date.now()}.snap`), content);
+
+  // Prune oldest beyond the cap
+  const fresh = (await fsp.readdir(dir).catch(() => [])).filter((n) => n.endsWith('.snap')).sort();
+  for (const name of fresh.slice(0, Math.max(0, fresh.length - HISTORY_KEEP))) {
+    await fsp.unlink(path.join(dir, name)).catch(() => {});
+  }
+  return true;
+});
+
+/** Newest first: [{ id, savedAt, size }] */
+ipcMain.handle('desktop:historyList', async (_event, key) => {
+  if (!key) return [];
+  const dir = historyDirFor(key);
+  const names = (await fsp.readdir(dir).catch(() => [])).filter((n) => n.endsWith('.snap'));
+  const out = [];
+  for (const name of names) {
+    const id = name.replace(/\.snap$/, '');
+    const st = await fsp.stat(path.join(dir, name)).catch(() => null);
+    if (!st) continue;
+    out.push({ id, savedAt: Number(id) || st.mtimeMs, size: st.size });
+  }
+  return out.sort((a, b) => b.savedAt - a.savedAt);
+});
+
+ipcMain.handle('desktop:historyRead', async (_event, { key, id } = {}) => {
+  if (!key || !id || !/^\d+$/.test(String(id))) return null;
+  return fsp.readFile(path.join(historyDirFor(key), `${id}.snap`), 'utf8').catch(() => null);
 });
 
 /** Save arbitrary content to a user-chosen path. Returns null if cancelled. */
