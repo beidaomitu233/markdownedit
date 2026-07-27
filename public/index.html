@@ -45,6 +45,10 @@
           <label class="quiet-check settings-check">
             <input type="checkbox" id="settings-session" /> 重启后恢复标签页与分栏
           </label>
+          <div class="settings-label">保存保护</div>
+          <label class="quiet-check settings-check">
+            <input type="checkbox" id="settings-save-guard" /> 保存会丢内容时先提示
+          </label>
         </div>
         <!-- Window controls: only meaningful in Electron; always rendered, hidden in browser via CSS -->
         <div class="win-controls" id="win-controls" hidden>
@@ -199,6 +203,28 @@
         <button type="button" class="text-btn danger" id="draft-discard">丢弃草稿</button>
         <button type="button" class="text-btn muted" id="draft-later">暂不恢复</button>
         <button type="button" class="text-btn" id="draft-restore">恢复草稿</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="overlay" id="guard-modal" hidden>
+    <div class="overlay-card modal-card">
+      <div class="modal-head"><span id="guard-title">保存会改变文件内容</span></div>
+      <div class="draft-lead" id="guard-lead"></div>
+      <div class="draft-meta" id="guard-cause"></div>
+      <div class="guard-diff">
+        <div class="guard-side">
+          <div class="guard-side-head">现在的内容</div>
+          <pre class="draft-preview" id="guard-before"></pre>
+        </div>
+        <div class="guard-side">
+          <div class="guard-side-head">重新打开后会变成</div>
+          <pre class="draft-preview" id="guard-after"></pre>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="text-btn muted" id="guard-cancel">取消保存</button>
+        <button type="button" class="text-btn danger" id="guard-save">仍然保存</button>
       </div>
     </div>
   </div>

@@ -1266,6 +1266,30 @@ body:not(.is-electron) .win-controls { display: none !important; }
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* Save guard: the two panes are shown side by side because the whole point is
+   that the user compares them — "what I have" against "what reopening gives
+   me". A single blob of prose could not make a silent deletion visible. */
+.guard-diff {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.guard-side {
+  min-width: 0;
+}
+.guard-side-head {
+  margin-top: 10px;
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+.guard-side .draft-preview {
+  margin-top: 4px;
+  max-height: 26vh;
+}
+.guard-side + .guard-side .draft-preview {
+  border-color: var(--danger);
+}
 .drive-list {
   display: flex;
   flex-wrap: wrap;

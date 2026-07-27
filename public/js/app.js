@@ -29,6 +29,11 @@
     autosave: false,
     // Restore tabs / splits / scroll on next launch (settings toggle)
     sessionRestore: true,
+    // Refuse to silently write markdown that reopens as something else
+    saveGuard: true,
+    // Paths the user already answered "仍然保存" for — asking twice about the
+    // same unchanged content is nagging, not protecting.
+    guardAccepted: new Map(),
     // path → scrollTop, kept live so a tab switch does not lose the offset
     scroll: new Map(),
   };
@@ -66,6 +71,12 @@
     draftLead: $('#draft-lead'),
     draftMeta: $('#draft-meta'),
     draftPreview: $('#draft-preview'),
+    guardModal: $('#guard-modal'),
+    guardTitle: $('#guard-title'),
+    guardLead: $('#guard-lead'),
+    guardCause: $('#guard-cause'),
+    guardBefore: $('#guard-before'),
+    guardAfter: $('#guard-after'),
     btnSave: $('#btn-save'),
     btnNewFile: $('#btn-new-file'),
     btnNewFolder: $('#btn-new-folder'),
@@ -500,6 +511,227 @@
       return null;
     }
     return denormalizeAssetUrls(pane.activePath, v);
+  }
+
+  // ───────── Save guard (round-trip safety) ─────────
+  /*
+   * lute can drop content when it *parses* markdown, and the editor writes
+   * markdown it produced from a DOM that was never parsed — so a document can
+   * be written to disk in a shape that loses text the next time it is opened.
+   * Two such shapes are confirmed (docs/block-syntax.md §4); the nastier one is
+   * a `|` typed into a table cell, where the neighbouring cell disappears only
+   * on reopen, long after the edit the user could connect it to.
+   *
+   * The check: parse the exact bytes we are about to write and render them
+   * back. That composition is literally "save, then reopen", so any difference
+   * is a difference the user will actually experience. Content that came out of
+   * the editor is already lute-normalized and is a fixed point, which is why
+   * this does not fire on ordinary documents — see scripts/idempotence-guard-check.js
+   * for the corpus sweep, and note the comment there about why testing the
+   * *second* hop instead would silently miss the table-pipe case.
+   */
+
+  // Serializing is ~1s per 200 KB, and it runs on the UI thread during Ctrl+S.
+  const GUARD_MAX_CHARS = 200000;
+
+  function guardNormalize(s) {
+    return String(s == null ? '' : s)
+      .replace(/\r\n/g, '\n')
+      .replace(/\s+$/, '');
+  }
+
+  /** Any mounted WYSIWYG editor's engine; they are all built with one config. */
+  function getLute() {
+    for (const pane of state.panes) {
+      const lute = pane.vditor && pane.vditor.vditor && pane.vditor.vditor.lute;
+      if (lute && typeof lute.Md2VditorDOM === 'function') return lute;
+    }
+    return null;
+  }
+
+  /** Split a table row on unescaped pipes, ignoring the outer delimiters. */
+  function splitTableCells(row) {
+    const inner = row.replace(/^\s*\|/, '').replace(/\|\s*$/, '');
+    const out = [];
+    let buf = '';
+    for (let i = 0; i < inner.length; i++) {
+      if (inner[i] === '\\' && inner[i + 1] === '|') {
+        buf += '\\|';
+        i++;
+      } else if (inner[i] === '|') {
+        out.push(buf);
+        buf = '';
+      } else {
+        buf += inner[i];
+      }
+    }
+    out.push(buf);
+    return out;
+  }
+
+  /**
+   * Rows carrying more cells than their table has columns — the fingerprint of
+   * an unescaped `|` typed into a cell. Used only to name the cause; no repair
+   * is attempted, because `| a|b | 2 |` could equally have meant "a|b","2" or
+   * "a","b|2" and guessing would corrupt the very file the guard protects.
+   */
+  function overflowingTableRows(md) {
+    const ROW = /^\s*\|.*\|\s*$/;
+    const DELIM = /^\s*\|?(\s*:?-+:?\s*\|)+\s*:?-*:?\s*\|?\s*$/;
+    const lines = md.split('\n');
+    const hits = [];
+    let inFence = false;
+    let cols = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (/^\s*(```|~~~)/.test(line)) {
+        inFence = !inFence;
+        continue;
+      }
+      if (inFence) continue;
+      if (!ROW.test(line)) {
+        cols = 0;
+        continue;
+      }
+      if (DELIM.test(line)) {
+        cols = splitTableCells(line).length;
+        continue;
+      }
+      // A header row defines the width; it cannot itself be too wide.
+      if (DELIM.test(lines[i + 1] || '')) {
+        cols = 0;
+        continue;
+      }
+      if (cols && splitTableCells(line).length > cols) {
+        hits.push({ line: i + 1, text: line.trim() });
+      }
+    }
+    return hits;
+  }
+
+  /** 1-based first line whose text differs; 0 when the two agree. */
+  function firstDivergentLine(a, b) {
+    const la = a.split('\n');
+    const lb = b.split('\n');
+    for (let i = 0; i < Math.max(la.length, lb.length); i++) {
+      if (la[i] !== lb[i]) return i + 1;
+    }
+    return 0;
+  }
+
+  /** A few lines of context around `line`, for the side-by-side preview. */
+  function guardExcerpt(text, line, span = 4) {
+    const lines = text.split('\n');
+    const from = Math.max(0, line - 1 - span);
+    const to = Math.min(lines.length, line - 1 + span + 1);
+    const body = lines.slice(from, to).map((s, i) => `${from + i + 1}  ${s}`);
+    if (from > 0) body.unshift('…');
+    if (to < lines.length) body.push('…');
+    return body.join('\n');
+  }
+
+  /**
+   * null when `md` survives a parse unchanged (or the check cannot run),
+   * otherwise a report of what the parse would do to it.
+   */
+  function roundTripReport(md) {
+    if (!state.saveGuard) return null;
+    if (!md || md.length > GUARD_MAX_CHARS) return null;
+    const lute = getLute();
+    if (!lute) return null;
+    let reopened;
+    try {
+      reopened = lute.VditorDOM2Md(lute.Md2VditorDOM(md));
+    } catch {
+      // The engine failing is not evidence of damage — stay out of the way.
+      return null;
+    }
+    const before = guardNormalize(md);
+    const after = guardNormalize(reopened);
+    if (before === after) return null;
+    const line = firstDivergentLine(before, after);
+    return {
+      line,
+      before: guardExcerpt(before, line),
+      after: guardExcerpt(after, line),
+      lost: before.length - after.length,
+      pipeRows: overflowingTableRows(before).filter((h) => Math.abs(h.line - line) <= 3),
+    };
+  }
+
+  /** Same check, gated on the things that only matter when writing a file. */
+  function inspectSaveSafety(doc) {
+    if (!doc || !isMarkdownPath(doc.path)) return null;
+    if (state.guardAccepted.get(doc.path) === doc.content) return null;
+    return roundTripReport(doc.content);
+  }
+
+  /** Why it happened, in terms of something the user can act on. */
+  function guardCauseText(report) {
+    if (report.pipeRows.length) {
+      const rows = report.pipeRows.map((h) => h.line).join('、');
+      return (
+        `第 ${rows} 行的表格里有没有转义的 “|”，重新打开时会被当成列分隔符，` +
+        '右边的单元格会被丢掉。把单元格文字里的 “|” 改写成 “\\|” 即可。'
+      );
+    }
+    if (/<\/?\w+/.test(report.before) && report.lost > 0) {
+      return (
+        '这段原始 HTML（常见于从飞书 / Notion 导出的含合并单元格的表格）跨越了空行，' +
+        'Markdown 解析器会在空行处截断它。把整块 HTML 写成不含空行的形式即可。'
+      );
+    }
+    return '重新打开这个文件时，下面这段内容会被解析成不一样的东西。';
+  }
+
+  let guardPromptQueue = Promise.resolve();
+
+  /**
+   * Resolves 'ok' | 'cancel'. Queued: one bulk save can trip over several docs.
+   * `lead` says what is about to happen; the rest of the card is the evidence.
+   */
+  function askRoundTripRisk(report, { lead, title = '保存会改变文件内容', confirmLabel = '仍然保存' }) {
+    const run = () =>
+      new Promise((resolve) => {
+        if (!el.guardModal) return resolve('ok');
+        if (el.guardTitle) el.guardTitle.textContent = title;
+        el.guardLead.textContent = lead;
+        el.guardCause.textContent = guardCauseText(report);
+        el.guardBefore.textContent = report.before;
+        el.guardAfter.textContent = report.after;
+        el.guardModal.hidden = false;
+
+        const saveBtn = $('#guard-save');
+        const cancelBtn = $('#guard-cancel');
+        saveBtn.textContent = confirmLabel;
+        const cleanup = (choice) => {
+          el.guardModal.hidden = true;
+          saveBtn.removeEventListener('click', onSave);
+          cancelBtn.removeEventListener('click', onCancel);
+          el.guardModal.removeEventListener('mousedown', onBackdrop);
+          document.removeEventListener('keydown', onKey, true);
+          resolve(choice);
+        };
+        const onSave = () => cleanup('ok');
+        const onCancel = () => cleanup('cancel');
+        // Esc / backdrop must pick the option that cannot lose anything
+        const onBackdrop = (e) => {
+          if (e.target === el.guardModal) cleanup('cancel');
+        };
+        const onKey = (e) => {
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            cleanup('cancel');
+          }
+        };
+        saveBtn.addEventListener('click', onSave);
+        cancelBtn.addEventListener('click', onCancel);
+        el.guardModal.addEventListener('mousedown', onBackdrop);
+        document.addEventListener('keydown', onKey, true);
+      });
+    const next = guardPromptQueue.then(run, run);
+    guardPromptQueue = next.catch(() => {});
+    return next;
   }
 
   function escapeHtml(s) {
@@ -1434,6 +1666,8 @@
       state.docs.delete(path);
       // user consciously closed (and confirmed discarding if dirty) — draft must not resurrect
       clearDraft(path);
+      // Reopening is a fresh decision: don't carry over a past "仍然保存".
+      state.guardAccepted.delete(path);
     }
 
     if (pane.activePath === path) {
@@ -2079,6 +2313,38 @@
    */
   async function saveDoc(doc, { silent = false, force = false, quitting = false } = {}) {
     if (!doc || !isDirty(doc)) return true;
+
+    // Round-trip safety, before anything reaches disk. Autosave and the quit
+    // path both refuse rather than prompt: a modal has no place behind the
+    // user's back, and on quit a refusal cancels the quit with a message that
+    // sends them here (electron/main.js requestQuit), which is recoverable —
+    // writing bytes that lose text on reopen is not.
+    const risk = inspectSaveSafety(doc);
+    if (risk) {
+      if (silent) {
+        if (!doc.autosavePaused) {
+          doc.autosavePaused = true;
+          showToast(
+            `「${doc.name}」保存后重新打开会丢内容，已暂停自动保存，请按 Ctrl+S 处理`,
+            'warn',
+            6000
+          );
+        }
+        return false;
+      }
+      if (quitting) {
+        showToast(`「${doc.name}」第 ${risk.line} 行保存后会丢内容，退出已取消`, 'error', 8000);
+        return false;
+      }
+      const lead =
+        `「${doc.name}」现在保存后，重新打开时内容会发生变化` +
+        (risk.lost > 0 ? `，大约 ${risk.lost} 个字符会消失。` : '。');
+      if ((await askRoundTripRisk(risk, { lead, confirmLabel: '仍然保存' })) !== 'ok') return false;
+      // Remember the exact text they accepted, so the next Ctrl+S on unchanged
+      // content goes straight through instead of asking again.
+      state.guardAccepted.set(doc.path, doc.content);
+    }
+
     state.suppressFs = true;
     // Snapshot what we actually send: edits made while the request is in
     // flight must stay dirty rather than being marked saved.
@@ -3608,7 +3874,35 @@
     return pane;
   }
 
-  function replaceCurrentMatch() {
+  /*
+   * Replace splices raw text into the markdown source and hands the result to
+   * setValue(), which parses it — so unlike typing or pasting (where the editor
+   * normalizes `|` inside a table before it ever becomes markdown) a
+   * replacement can build markdown that means something else. Replacing "AAA"
+   * with "a|b" in `| AAA | 2 |` yields `| a|b | 2 |`, which parses as three
+   * cells in a two-column table: the "2" is dropped on the spot, silently.
+   *
+   * So the round-trip check has to happen here, before the string is applied —
+   * at save time the damage is already baked in and looks perfectly stable.
+   */
+  async function confirmFindEdit(pane, next) {
+    const doc = pane.activePath ? state.docs.get(pane.activePath) : null;
+    if (!doc || !isMarkdownPath(doc.path)) return true;
+    const report = roundTripReport(next);
+    if (!report) return true;
+    const lead =
+      '这次替换会改变文档结构' +
+      (report.lost > 0 ? `，大约 ${report.lost} 个字符会消失。` : '。');
+    return (
+      (await askRoundTripRisk(report, {
+        lead,
+        title: '替换会改变文档内容',
+        confirmLabel: '仍然替换',
+      })) === 'ok'
+    );
+  }
+
+  async function replaceCurrentMatch() {
     const pane = findTargetPane();
     if (!pane || !findOffsetsStillValid(pane)) return;
     const match = docFind.matches[docFind.index];
@@ -3622,13 +3916,16 @@
       stepFind(1);
       return;
     }
+    if (!(await confirmFindEdit(pane, next))) return;
+    // The prompt is async: the document may have moved on while it was up.
+    if (!findOffsetsStillValid(pane)) return;
     const at = docFind.index;
     if (!applyFindEdit(pane, next)) return;
     // land on whatever took this match's place, like other editors do
     afterFindEdit(pane, at);
   }
 
-  function replaceAllMatches() {
+  async function replaceAllMatches() {
     const pane = findTargetPane();
     if (!pane || !findOffsetsStillValid(pane)) return;
     if (!docFind.matches.length) return;
@@ -3644,6 +3941,8 @@
       return;
     }
     const count = docFind.matches.length;
+    if (!(await confirmFindEdit(pane, out))) return;
+    if (!findOffsetsStillValid(pane)) return;
     if (!applyFindEdit(pane, out)) return;
     showToast(`已替换 ${count} 处`);
     afterFindEdit(pane, 0);
@@ -3804,20 +4103,24 @@
     }
     const CDN = '/vendor/vditor';
     const hljsOptions = { enable: true, style: 'github', lineNumber: false };
-    const body = await Vditor.md2html(doc.content || '', {
-      cdn: CDN,
-      anchor: 0,
-      markdown: { toc: true, mark: true, footnotes: true, sanitize: false },
-      hljs: hljsOptions,
-    });
-
-    const stage = document.createElement('div');
-    stage.setAttribute('aria-hidden', 'true');
-    stage.style.cssText = 'position:absolute;left:-99999px;top:0;width:800px;visibility:hidden';
-    stage.innerHTML = body;
-    document.body.appendChild(stage);
-
+    // Taken before md2html: that call renders through the same global machinery
+    // and can move the link too (see restoreHljsTheme).
+    const hljsBefore = snapshotHljsTheme();
+    let stage = null;
     try {
+      const body = await Vditor.md2html(doc.content || '', {
+        cdn: CDN,
+        anchor: 0,
+        markdown: { toc: true, mark: true, footnotes: true, sanitize: false },
+        hljs: hljsOptions,
+      });
+
+      stage = document.createElement('div');
+      stage.setAttribute('aria-hidden', 'true');
+      stage.style.cssText = 'position:absolute;left:-99999px;top:0;width:800px;visibility:hidden';
+      stage.innerHTML = body;
+      document.body.appendChild(stage);
+
       if (opts.highlight !== false) {
         try {
           Vditor.highlightRender?.(hljsOptions, stage, CDN);
@@ -3838,9 +4141,31 @@
       await inlineExportImages(doc, stage);
       return stage;
     } catch (e) {
-      stage.remove();
+      if (stage) stage.remove();
       throw e;
+    } finally {
+      restoreHljsTheme(hljsBefore);
     }
+  }
+
+  /**
+   * highlightRender swaps the page-wide `#vditorHljsStyle` link to whatever
+   * style it was asked for — and exports always ask for the light one, so a
+   * single export used to leave the running editor's code blocks stuck on the
+   * light theme in dark mode, with no way back short of restarting. The
+   * exported file carries its own inlined stylesheet, so the live link is pure
+   * collateral: snapshot it and put it back.
+   */
+  function snapshotHljsTheme() {
+    const link = document.getElementById('vditorHljsStyle');
+    return link ? link.getAttribute('href') : null;
+  }
+
+  function restoreHljsTheme(href) {
+    const link = document.getElementById('vditorHljsStyle');
+    if (!link) return;
+    if (href === null) link.remove();
+    else if (link.getAttribute('href') !== href) link.setAttribute('href', href);
   }
 
   /**
@@ -4227,6 +4552,18 @@
         showToast(state.sessionRestore ? '已开启会话恢复' : '已关闭会话恢复');
       });
     }
+    const guardCheck = $('#settings-save-guard');
+    if (guardCheck) {
+      guardCheck.checked = state.saveGuard;
+      guardCheck.addEventListener('change', () => {
+        state.saveGuard = guardCheck.checked;
+        store.setItem('md-save-guard', state.saveGuard ? '1' : '0');
+        showToast(
+          state.saveGuard ? '已开启保存保护' : '已关闭保存保护：保存将不再检查内容是否会被改动',
+          state.saveGuard ? 'info' : 'warn'
+        );
+      });
+    }
     document.addEventListener('click', (e) => {
       if (!settingsPop || settingsPop.hidden) return;
       if (e.target.closest('#settings-pop') || e.target.closest('#btn-settings')) return;
@@ -4447,6 +4784,7 @@
     state.autosave = store.getItem('md-autosave') === '1';
     // Default on — only an explicit '0' disables it
     state.sessionRestore = store.getItem('md-session-restore') !== '0';
+    state.saveGuard = store.getItem('md-save-guard') !== '0';
   }
 
   // ───────── Init ─────────
