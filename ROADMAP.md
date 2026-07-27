@@ -180,21 +180,37 @@
 - [x] **真实应用端到端检查：`npm run check:ui`**（`scripts/cdp.js` + `scripts/ui-check.js`）。
   这一批的功能全是渲染进程里的行为——弹出层有没有出现、切主题会不会丢 undo、点搜索结果有没有滚到位、
   剪贴板里到底是什么——单测看不见，只能驱动真的 Electron 应用。CDP 通道用 `--user-data-dir` 指向临时目录，
-  因此检查永远不会碰到开发者自己的 prefs.json / 崩溃草稿。当前 34 项
+  因此检查永远不会碰到开发者自己的 prefs.json / 崩溃草稿。当前 35 项
   （含三项需要多次启动的：窗口几何、命令行参数打开文件、第二实例交接）。
   一条经验写进了脚本：**单个检查失败后必须复位 UI**。一次锚点滚动的临界失败曾连带让后面 7 项全红——
   失败留下的弹层把 CDP 输入吞掉了，而错误信息完全看不出这一点。现在每个检查失败都会复位并附带诊断
   （输入是否还能到达页面、哪些弹层还开着、焦点在哪）。
   值得记下的两个坑：Electron **不实现** CDP 的 `Browser` 域（改不了窗口尺寸，只能点应用自己的按钮）；
   vditor 在文档挂载后 800ms 才记下初始 undo 快照，在这个窗口里打字会让第一步编辑并进基线（上游行为）。
-- [x] eslint + prettier（`npm run lint` / `npm run format`）；GitHub Actions 待办。
+- [x] **GitHub Actions**（`.github/workflows/ci.yml`）：ubuntu + windows 双平台跑 `npm run lint` 与 `npm test`。
+  双平台是有必要的：服务端那套路径处理（盘符、反斜杠、大小写不敏感的前缀比较）只会在其中一个平台上出错，
+  而那段代码正是守住工作区边界的地方。装依赖时跳过 electron 二进制下载（约 100MB，这两步都不需要它）。
+  `npm run check:ui` **故意不进 CI**：它要驱动真实 Electron 应用、要桌面会话和可用剪贴板，
+  headless runner 上模拟出来的失败没有参考价值——它是发布前在真机上跑的关卡。
+- [x] eslint + prettier（`npm run lint` / `npm run format`）。
   顺手把 `npm run lint` 从 2153 个错误降到 0：`.claude/worktrees/**`（仓库内的 git worktree 副本）加进 ignores、
   `scripts/**` 补上 Node globals、`scanText` 的 `var`（要被 stringify 后丢进 vm，故意如此）就地标注。
   期间 eslint 抓出一个真 bug：`closePane()` 调了不存在的 `loadIntoVditor`，关闭分栏必抛 ReferenceError，
   后面的大纲 / 状态栏 / 文件树刷新全被跳过。
 - [ ] `app.js`（~2000 行单文件）拆模块：tree / panes / editor / search / outline / settings
-- [ ] electron-log 错误落盘
-- [ ] electron-updater 自动更新
+- [x] **错误落盘**（`electron/logger.js` → `userData/logs/main.log`，1MB 轮转保留 2 份）。
+  **没有引入 electron-log**：真正需要的只是"追加一行、按大小轮转、接住进程级 handler"，
+  这就是那一个文件的全部内容；本仓库其余部分（不用 CDN、自己写 docx 导出）也是同一个取舍。
+  接住的东西：主进程 `uncaughtException` / `unhandledRejection`、渲染进程 console 的 error 级消息、
+  `render-process-gone`、`unresponsive`、`preload-error`，以及渲染进程自己捕获的 `window.onerror`
+  与未处理 rejection（经 IPC 送回主进程写文件）。命令面板里有「打开日志文件夹」方便报问题时附上。
+  注意一个副作用并且是有意的：注册这两个进程级 handler 会**抑制 Electron 默认的崩溃行为**——
+  未保存文档在渲染进程里，为了一个尽力而为的文件操作里的野异常而杀掉主进程，等于把文档一起带走。
+  真实应用实测：故意抛一个异常 + 一个未处理 rejection，两条都出现在 main.log 里。
+- [ ] electron-updater 自动更新。**卡在前置条件上，不是工作量**：它需要一个发布通道
+  （GitHub Releases / 自建 update server）和代码签名证书，否则装上去的更新程序既下不到东西、
+  Windows 也会拦下未签名的安装包。等发布渠道定了再做；先加一个空的 `publish` 配置只会造成
+  "看起来有自动更新其实永远失败"的假象。
 - [ ] **长期决策（已调研完毕）**：见 [docs/block-syntax.md](docs/block-syntax.md)。
   结论：飞书式富组件的**落盘语法已定案**（自定义围栏块 + 生态既有标准，全部经真实 lute 引擎往返实测）；
   编辑器内可用 vditor `customRenders` 拿到约 8 成组件能力，但拿不到真正的块模型（lute 无反向 JS 渲染器）。
@@ -209,5 +225,5 @@
 | v1.3 | 高频编辑 | 查找替换、快捷键体系+工具条、表格 UX、Ctrl+P、搜索跳行、大纲修复、undo/滚动保持 |
 | v1.4 | 展示与导出 | KaTeX、Mermaid、PDF/HTML 导出、公众号复制、设置面板、Toast |
 | v1.5 | 体验收尾 | 会话恢复、文件关联、历史版本、命令面板、性能优化 |
-| — | 剩余未完成 | app.js 拆模块、electron-log、electron-updater、CI、展开目录懒渲染 |
+| — | 剩余未完成 | app.js 拆模块（v2.0）、electron-updater（等发布渠道）、展开目录懒渲染 |
 | v2.0 | 工程与内核 | 测试/CI/拆模块，评估编辑内核升级 |

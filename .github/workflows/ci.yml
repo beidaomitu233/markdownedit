@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+# A second push to the same branch makes the first run irrelevant
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    # Both platforms on purpose: the server does path handling that only breaks
+    # on one of them (drive letters, backslashes, case-insensitive prefixes), and
+    # that code is what guards the workspace boundary.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      # electron's postinstall downloads a ~100 MB binary that none of these
+      # steps need; the UI checks that do need it are run locally before a
+      # release (see below).
+      - name: Install dependencies
+        run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Test
+        run: npm test
+
+  # Not part of CI: npm run check:ui drives the real Electron app (34 checks,
+  # several full app launches). It needs a desktop session and a working
+  # clipboard, both of which a headless runner fakes badly enough to produce
+  # failures that mean nothing. It is a pre-release gate, run on a real machine.

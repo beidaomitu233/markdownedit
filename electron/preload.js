@@ -9,6 +9,9 @@ contextBridge.exposeInMainWorld('desktop', {
   // A file named on the command line (double-clicked .md) waits in the main
   // process until the renderer is far enough through init() to open it.
   takePendingFile: () => ipcRenderer.invoke('desktop:takePendingFile'),
+  // Errors the renderer caught itself; the main process owns the log file
+  log: (level, message) => ipcRenderer.invoke('desktop:log', level, message),
+  openLogs: () => ipcRenderer.invoke('desktop:openLogs'),
   saveAs: (opts) => ipcRenderer.invoke('desktop:saveAs', opts),
   exportPdf: (opts) => ipcRenderer.invoke('desktop:exportPdf', opts),
   exportDocx: (opts) => ipcRenderer.invoke('desktop:exportDocx', opts),

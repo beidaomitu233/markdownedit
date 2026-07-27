@@ -6063,6 +6063,17 @@
       run: () => applyTheme(state.theme === 'dark' ? 'light' : 'dark'),
     },
     { id: 'history', title: '本地历史（查看被保存覆盖掉的旧版本）', run: openHistory },
+    {
+      id: 'logs',
+      title: '打开日志文件夹（报告问题时附上）',
+      run: () => {
+        if (!isDesktopApp() || typeof window.desktop.openLogs !== 'function') {
+          showToast('日志只在桌面版中记录', 'warn');
+          return;
+        }
+        window.desktop.openLogs().catch((e) => showToast(`打不开日志目录：${e.message}`, 'error'));
+      },
+    },
     { id: 'force-rich', title: '强制以富文本方式打开当前文件（大文件）', run: forceRichEdit },
     { id: 'zoom-in', title: '放大正文', hint: 'Ctrl+=', run: () => stepZoom(1) },
     { id: 'zoom-out', title: '缩小正文', hint: 'Ctrl+-', run: () => stepZoom(-1) },
@@ -6482,8 +6493,33 @@
     state.imageDir = IMAGE_DIRS.includes(imgDir) ? imgDir : 'sibling';
   }
 
+  /**
+   * Send errors the page would otherwise only whisper into a devtools console
+   * nobody has open — a packaged build has no visible console at all.
+   * Installed first, before anything else in init() can fail.
+   */
+  function setupErrorReporting() {
+    if (!isDesktopApp() || typeof window.desktop.log !== 'function') return;
+    const report = (level, message) => {
+      try {
+        window.desktop.log(level, message).catch(() => {});
+      } catch {
+        /* logging must never be the thing that breaks */
+      }
+    };
+    window.addEventListener('error', (e) => {
+      const where = e.filename ? ` (${e.filename}:${e.lineno}:${e.colno})` : '';
+      report('error', `${(e.error && e.error.stack) || e.message}${where}`);
+    });
+    window.addEventListener('unhandledrejection', (e) => {
+      const r = e.reason;
+      report('error', `unhandled rejection: ${(r && (r.stack || r.message)) || String(r)}`);
+    });
+  }
+
   // ───────── Init ─────────
   async function init() {
+    setupErrorReporting();
     await store.init();
     loadSettings();
     // Legacy preference from when ir / sv were selectable — the app is

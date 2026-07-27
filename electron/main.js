@@ -5,6 +5,7 @@ const fsp = require('fs/promises');
 const crypto = require('crypto');
 
 const { startServer, stopServer, getWorkspaceRoot } = require('../server/index.js');
+const logger = require('./logger.js');
 
 /** @type {BrowserWindow|null} */
 let mainWindow = null;
@@ -299,6 +300,8 @@ async function createWindow() {
       spellcheck: false,
     },
   });
+
+  logger.watchWindow(mainWindow);
 
   mainWindow.once('ready-to-show', () => {
     if (saved && saved.maximized) mainWindow?.maximize();
@@ -825,6 +828,21 @@ function openFileInWindow(absPath) {
   mainWindow.webContents.send('desktop:open-file', absPath);
 }
 
+/** Renderer-side errors it caught itself (window.onerror, rejections) */
+ipcMain.handle('desktop:log', (_event, level, message) => {
+  const fn = level === 'warn' ? logger.log.warn : logger.log.error;
+  fn(`renderer ${String(message).slice(0, 4000)}`);
+  return true;
+});
+
+/** Open the log folder in the OS file manager, for a bug report */
+ipcMain.handle('desktop:openLogs', async () => {
+  const dir = logger.log.getDir();
+  if (!dir) return false;
+  await shell.openPath(dir);
+  return true;
+});
+
 /** The renderer claims the startup file once it is ready to act on it. */
 ipcMain.handle('desktop:takePendingFile', () => {
   const file = pendingOpenFile;
@@ -854,6 +872,7 @@ if (!gotLock) {
   });
 
   app.whenReady().then(async () => {
+    logger.install(app, { version: app.getVersion() });
     createMenu();
     pendingOpenFile = pendingOpenFile || fileFromArgv(process.argv);
     try {

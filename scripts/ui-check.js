@@ -70,6 +70,8 @@ const results = [];
 let client = null;
 /** The fixture workspace, so checks can look at what actually landed on disk */
 let currentWorkspace = null;
+/** The throwaway --user-data-dir, where prefs, drafts, history and logs land */
+let appDataDir = null;
 
 function record(name, ok, detail) {
   results.push({ name, ok, detail });
@@ -1149,6 +1151,32 @@ async function checkLocalHistory() {
   });
 }
 
+async function checkErrorLog() {
+  await check('logging: renderer errors reach a file on disk', async () => {
+    // A packaged build has no visible console, so an error that only goes there
+    // is an error nobody can report.
+    await client.evaluate(`
+      setTimeout(() => { throw new Error('ui-check synthetic failure'); }, 0);
+      Promise.reject(new Error('ui-check synthetic rejection'));
+      return true;
+    `);
+    await cdp.sleep(1200);
+    const file = path.join(appDataDir, 'logs', 'main.log');
+    const text = await fsp.readFile(file, 'utf8').catch(() => '');
+    assert(text, `no log file at ${file}`);
+    assert(/--- start v/.test(text), 'the startup banner is missing');
+    assert(
+      /ui-check synthetic failure/.test(text),
+      `the thrown error was not logged:\n${text.slice(-600)}`
+    );
+    assert(
+      /ui-check synthetic rejection/.test(text),
+      `the unhandled rejection was not logged:\n${text.slice(-600)}`
+    );
+    return `${text.split('\n').filter(Boolean).length} lines in ${path.basename(file)}`;
+  });
+}
+
 async function checkTreeFileOps() {
   await check('tree: dragging a file onto a folder moves it on disk', async () => {
     // Open it first: the point of the check is that the open tab follows the
@@ -1409,14 +1437,20 @@ async function checkWindowBounds() {
     c = await cdp.connect();
     await c.waitFor('!!document.getElementById("btn-settings")', 20000);
     await cdp.sleep(600);
-    const restored = await c.evaluate(`
-      const maximized = await window.desktop.isMaximized();
-      return { maximized, w: window.outerWidth };
-    `);
-    assert(restored.maximized, 'the window did not come back maximized');
+    // Wait for the restore to settle instead of assuming 600ms is enough
+    await c.waitFor(
+      `(() => {
+        const w = window.outerWidth;
+        return w > ${saved.bounds.width + 40} ? { maximized: true, w } : null;
+      })()`,
+      10000,
+      'the window comes back maximized'
+    );
     // Un-maximizing has to land on the remembered normal size, which is what
-    // getNormalBounds() was stored for.
-    await c.clickSelector('#win-max');
+    // getNormalBounds() was stored for. Driven through the app's own IPC rather
+    // than a click: the titlebar button moves when the window is maximized, and
+    // a mis-timed click toggles the wrong way.
+    await c.evaluate(`await window.desktop.maximize(); return true;`);
     const normal = await c.waitFor(
       `(() => {
         const w = window.outerWidth;
@@ -1456,6 +1490,7 @@ async function main() {
       if (code !== 0 && code !== null) console.error(`app exited ${code}\n${log.slice(-1500)}`);
     },
   });
+  appDataDir = app.dataDir;
   try {
     client = await cdp.connect();
     await cdp.openWorkspace(client, workspace);
@@ -1472,6 +1507,7 @@ async function main() {
       checkCopyRich,
       checkRobustness,
       checkLocalHistory,
+      checkErrorLog,
       // Last: it moves fixture files around and switches workspace
       checkTreeFileOps,
     ]) {
@@ -1479,11 +1515,13 @@ async function main() {
       // A failed check must not poison the next group with a leftover modal
       await resetUi();
     }
-    if (client.errors.length) {
-      record('no uncaught renderer exceptions', false, client.errors.slice(0, 3).join(' / '));
-    } else {
-      record('no uncaught renderer exceptions', true, '');
-    }
+    // The logging check throws on purpose; everything else must not
+    const real = client.errors.filter((e) => !/ui-check synthetic/.test(e));
+    record(
+      'no uncaught renderer exceptions',
+      real.length === 0,
+      real.length ? real.slice(0, 3).join(' / ') : ''
+    );
   } finally {
     if (client) client.close();
     try {
