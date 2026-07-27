@@ -11,8 +11,6 @@
     docs: new Map(),
     panes: [],
     activePaneId: null,
-    // Feishu-style: always WYSIWYG (no click-to-source markdown)
-    editorMode: 'wysiwyg',
     theme: 'dark',
     // Content width as % of editor pane: 60 | 65 | 70
     contentWidth: 60,
@@ -36,6 +34,8 @@
     guardAccepted: new Map(),
     // path → scrollTop, kept live so a tab switch does not lose the offset
     scroll: new Map(),
+    // path → caret snapshot, so a tab switch / theme change keeps the cursor
+    caret: new Map(),
   };
 
   let paneSeq = 0;
@@ -87,14 +87,14 @@
     statusPath: $('#status-path'),
     statusDirty: $('#status-dirty'),
     statusWords: $('#status-words'),
-    statusMode: $('#status-mode'),
     statusPanes: $('#status-panes'),
     searchOverlay: $('#search-overlay'),
     searchInput: $('#search-input'),
     searchCase: $('#search-case'),
+    searchWord: $('#search-word'),
+    searchRegex: $('#search-regex'),
     searchMeta: $('#search-meta'),
     searchResults: $('#search-results'),
-    topChrome: $('#top-chrome'),
     findPanel: $('#find-panel'),
     findInput: $('#find-input'),
     findCount: $('#find-count'),
@@ -795,27 +795,53 @@
           : '/vendor/vditor/dist/js/highlight.js/styles/github.min.css';
     }
     for (const pane of state.panes) {
-      if (pane.vditor) {
-        // Full recreate so WYSIWYG + hljs theme stay in sync
+      if (!pane.vditor) continue;
+      try {
+        // setTheme swaps a class and two stylesheet links in place. Rebuilding
+        // the editor — what this used to do — threw away the undo stack, the
+        // caret and the scroll position on every Ctrl+\.
+        pane.vditor.setTheme(
+          theme === 'dark' ? 'dark' : 'classic',
+          theme === 'dark' ? 'dark' : 'light',
+          theme === 'dark' ? 'github-dark' : 'github'
+        );
+      } catch {
         recreateVditor(pane);
+        continue;
       }
+      rerenderMermaid(pane);
     }
   }
 
-  function setEditorMode(mode) {
-    // Keep WYSIWYG as primary Feishu-like experience; still allow sv via menu
-    const next = mode === 'sv' ? 'sv' : 'wysiwyg';
-    state.editorMode = next;
-    store.setItem('md-mode', next);
-    if (el.statusMode) el.statusMode.textContent = next.toUpperCase();
-    for (const pane of state.panes) {
-      if (pane.vditor) {
-        try {
-          pane.vditor.setCurrentMode(next);
-        } catch {
-          recreateVditor(pane);
-        }
-      }
+  /**
+   * Mermaid bakes the colour scheme into the SVG it emits and refuses to touch a
+   * diagram it has already processed, so after a theme switch the diagrams are
+   * the one thing left in the old colours. Put their source back (it is still in
+   * the editable <pre> beside the preview) and let vditor render them again.
+   * Only the preview layer is written to, and that layer is regenerated from the
+   * same source on every keystroke — nothing here can reach the markdown.
+   */
+  function rerenderMermaid(pane) {
+    if (!pane || !pane.host) return;
+    if (typeof Vditor === 'undefined' || typeof Vditor.mermaidRender !== 'function') return;
+    const rendered = pane.host.querySelectorAll(
+      '.vditor-wysiwyg__preview .language-mermaid[data-processed="true"]'
+    );
+    let any = false;
+    rendered.forEach((node) => {
+      const block = node.closest('.vditor-wysiwyg__block');
+      const source = block && block.querySelector('pre.vditor-wysiwyg__pre code');
+      const code = source ? source.textContent : '';
+      if (!code || !code.trim()) return;
+      node.removeAttribute('data-processed');
+      node.textContent = code;
+      any = true;
+    });
+    if (!any) return;
+    try {
+      Vditor.mermaidRender(pane.host, '/vendor/vditor', state.theme);
+    } catch {
+      /* diagrams keep the old colours until the next edit */
     }
   }
 
@@ -1328,11 +1354,11 @@
     if (state.activePaneId === paneId) {
       state.activePaneId = state.panes[Math.max(0, idx - 1)].id;
     }
+    // mountPanesDOM already rebuilds an editor for every surviving pane. The
+    // extra loadIntoVditor() call that used to sit here named a function that
+    // does not exist, so closing a split threw a ReferenceError and skipped
+    // everything below — stale outline, status bar and file tree.
     mountPanesDOM();
-    const active = getActivePane();
-    if (active && active.activePath) {
-      loadIntoVditor(active, state.docs.get(active.activePath)?.content || '');
-    }
     ensurePanesVisible();
     updateOutline();
     updateStatus();
@@ -1450,7 +1476,6 @@
       const left = panes[rightIndex - 1];
       const right = panes[rightIndex];
       if (!left || !right) return;
-      const container = el.panes.getBoundingClientRect();
       const leftRect = left.getBoundingClientRect();
       const total = leftRect.width + right.getBoundingClientRect().width;
       let newLeft = e.clientX - leftRect.left;
@@ -1503,6 +1528,17 @@
       t.appendChild(name);
       t.appendChild(close);
       t.addEventListener('click', () => activateTab(pane, path));
+      // Middle-click closes, like every other tabbed editor. mousedown has to
+      // be swallowed too or Chromium starts its autoscroll cursor instead.
+      t.addEventListener('mousedown', (e) => {
+        if (e.button === 1) e.preventDefault();
+      });
+      t.addEventListener('auxclick', (e) => {
+        if (e.button !== 1) return;
+        e.preventDefault();
+        e.stopPropagation();
+        closeTab(pane, path);
+      });
 
       t.addEventListener('dragstart', (e) => {
         dragTabPayload = { path, fromPaneId: pane.id };
@@ -1620,6 +1656,9 @@
 
     // ensureDoc also schedules the (non-blocking) crash-draft prompt
     const doc = await ensureDoc(relPath);
+    // Whatever this pane was showing is about to be replaced — keep its place
+    rememberScroll(pane);
+    rememberCaret(pane);
     if (!pane.tabs.includes(relPath)) pane.tabs.push(relPath);
     pane.activePath = relPath;
     expandParents(relPath);
@@ -1634,6 +1673,9 @@
 
   function activateTab(pane, path) {
     flushPane(pane);
+    // Record where this tab was before it goes off screen
+    rememberScroll(pane);
+    rememberCaret(pane);
     pane.activePath = path;
     setActivePane(pane.id);
     const doc = state.docs.get(path);
@@ -1728,14 +1770,114 @@
 
   function rememberScroll(pane) {
     if (!pane || !pane.activePath) return;
+    // Tearing an editor down empties its scroller, which fires scroll(0).
+    // Recording that would erase the very offset we are about to restore.
+    if (pane.restoringView) return;
     const target = paneScrollEl(pane);
     if (!target) return;
     state.scroll.set(pane.activePath, Math.round(target.scrollTop));
   }
 
+  // ── Caret memory: an editor rebuild must not send the reader back to line 1 ──
+  /** Offset of (node, offset) inside a pane text map, or null when unmapped */
+  function textOffsetOf(map, node, offset) {
+    for (const n of map.nodes) {
+      if (n.node !== node) continue;
+      return n.start + Math.min(Math.max(offset, 0), n.node.nodeValue.length);
+    }
+    return null;
+  }
+
+  /** Collapsed Range at a text offset, tolerating the end-of-document edge */
+  function caretRange(map, at) {
+    if (!map.nodes.length) return null;
+    if (at >= map.text.length) {
+      const last = map.nodes[map.nodes.length - 1];
+      const range = document.createRange();
+      try {
+        range.setStart(last.node, last.node.nodeValue.length);
+      } catch {
+        return null;
+      }
+      range.collapse(true);
+      return range;
+    }
+    const range = rangeFromTextMap(map, at, at + 1);
+    if (!range) return null;
+    range.collapse(true);
+    return range;
+  }
+
+  /**
+   * Where the caret is, as an offset into the editor's rendered text. Markdown
+   * offsets would be more precise but do not survive rendering; the rendered
+   * offset is stable across the rebuild this is used for, which is what matters.
+   */
+  function captureCaret(pane) {
+    if (!pane) return null;
+    const focused = !!(pane.host && pane.host.contains(document.activeElement));
+    if (pane.plainEl) {
+      return {
+        plain: true,
+        focused,
+        start: pane.plainEl.selectionStart,
+        end: pane.plainEl.selectionEnd,
+      };
+    }
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount) return null;
+    const map = paneTextMap(pane);
+    if (!map || !map.root.contains(sel.focusNode)) return null;
+    const at = textOffsetOf(map, sel.focusNode, sel.focusOffset);
+    return at == null ? null : { offset: at, focused };
+  }
+
+  function rememberCaret(pane) {
+    if (!pane || !pane.activePath) return;
+    const snap = captureCaret(pane);
+    if (snap) state.caret.set(pane.activePath, snap);
+  }
+
+  function applyPendingCaret(pane) {
+    const snap = pane && pane.pendingCaret;
+    if (!snap) return;
+    pane.pendingCaret = null;
+    if (snap.plain) {
+      if (!pane.plainEl) return;
+      if (snap.focused) pane.plainEl.focus();
+      try {
+        pane.plainEl.setSelectionRange(snap.start, snap.end);
+      } catch {
+        /* value shorter than the remembered offsets */
+      }
+      return;
+    }
+    const map = paneTextMap(pane);
+    if (!map) return;
+    const range = caretRange(map, Math.min(snap.offset, map.text.length));
+    if (!range) return;
+    // Focus before selecting: a selection set inside an unfocused
+    // contenteditable is thrown away the moment Chromium does focus it.
+    if (snap.focused) {
+      const editable = map.root.matches('[contenteditable="true"]')
+        ? map.root
+        : map.root.querySelector('[contenteditable="true"]');
+      if (editable && typeof editable.focus === 'function') editable.focus();
+    }
+    const sel = window.getSelection();
+    if (!sel) return;
+    try {
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } catch {
+      /* the editor may have moved on already */
+    }
+  }
+
   function onPaneScroll(pane) {
     rememberScroll(pane);
     scheduleSessionSave();
+    if (pane && pane.id === state.activePaneId) scheduleOutlineSync();
   }
 
   function scheduleSessionSave() {
@@ -1860,17 +2002,24 @@
    */
   function applyPendingScroll(pane) {
     const top = pane && pane.pendingScroll;
-    if (!top) return;
+    if (!top) {
+      if (pane) pane.restoringView = false;
+      return;
+    }
     pane.pendingScroll = null;
     let tries = 0;
     let lastSet = null;
+    const done = () => {
+      pane.restoringView = false;
+    };
     const tick = () => {
       const target = paneScrollEl(pane);
-      if (!target) return;
-      if (lastSet !== null && target.scrollTop !== lastSet) return;
+      if (!target) return done();
+      if (lastSet !== null && target.scrollTop !== lastSet) return done();
       target.scrollTop = top;
       lastSet = target.scrollTop;
       if (Math.abs(lastSet - top) > 2 && ++tries < 10) setTimeout(tick, 60);
+      else done();
     };
     tick();
   }
@@ -1947,11 +2096,20 @@
     pane.host.appendChild(ta);
     pane.plainEl = ta;
     applyPendingScroll(pane);
+    applyPendingCaret(pane);
     updateOutline();
   }
 
   function initVditor(pane, content) {
     if (!pane.host) return;
+    // Reading position and caret are remembered per path, so every remount
+    // (tab switch, theme change, draft restore) comes back where the reader
+    // left off instead of snapping to line 1. An explicitly staged offset
+    // (session restore) wins — it was measured before this pane had content.
+    if (pane.pendingScroll == null) pane.pendingScroll = state.scroll.get(pane.activePath) || null;
+    if (pane.pendingCaret == null) pane.pendingCaret = state.caret.get(pane.activePath) || null;
+    // Suppress the scroll(0) that emptying the host emits — see rememberScroll
+    if (pane.pendingScroll) pane.restoringView = true;
     destroyPaneEditor(pane);
     pane.host.innerHTML = '';
     if (pane.activePath && !isMarkdownPath(pane.activePath)) {
@@ -1964,16 +2122,21 @@
     mount.style.height = '100%';
     pane.host.appendChild(mount);
 
-    const docPath = pane.activePath;
     const displayValue = content || '';
-
     const hljsStyle = state.theme === 'dark' ? 'github-dark' : 'github';
 
-    // eslint-disable-next-line no-undef
     pane.vditor = new Vditor(hostId, {
       height: '100%',
-      // Feishu-like: pure WYSIWYG — never flash raw markdown on focus
-      mode: state.editorMode === 'sv' ? 'sv' : 'wysiwyg',
+      /*
+       * Pure WYSIWYG, deliberately the only mode this app has. Vditor also
+       * ships ir (Typora-style inline markdown) and sv (source + preview), and
+       * both used to sit in the 视图 menu — but every code path here assumes
+       * wysiwyg: the formatting commands, the find highlighter, the outline and
+       * the round-trip save guard all read the wysiwyg DOM. The menu items only
+       * ever produced a half-broken editor, so the product decision is one
+       * mode, Feishu-style, and the extra entries are gone.
+       */
+      mode: 'wysiwyg',
       value: displayValue,
       // Lazy-loaded engine assets (lute, hljs, …) must come from the local
       // server, never a CDN — the app has to work fully offline.
@@ -2055,7 +2218,9 @@
               e.preventDefault();
               e.stopPropagation();
               handleImageUpload(pane, files);
+              return;
             }
+            linkifyPaste(pane, e);
           },
           true
         );
@@ -2063,6 +2228,7 @@
         attachCodeCopyButtons(pane);
         fixRenderedImages(pane);
         applyPendingScroll(pane);
+        applyPendingCaret(pane);
         updateOutline();
       },
     });
@@ -2182,6 +2348,8 @@
 
   function recreateVditor(pane) {
     flushPane(pane);
+    rememberScroll(pane);
+    rememberCaret(pane);
     const doc = pane.activePath ? state.docs.get(pane.activePath) : null;
     initVditor(pane, doc ? doc.content : '');
   }
@@ -2749,6 +2917,128 @@
     window.addEventListener('blur', hideFormatBar);
   }
 
+  // ───────── Links ─────────
+  /**
+   * Ctrl/Cmd+click follows a link the way Typora and VS Code do. A plain click
+   * must keep placing the caret: in a WYSIWYG editor the link text is also the
+   * text being edited, so hijacking the bare click would make links unwritable.
+   */
+  function setupLinks() {
+    document.addEventListener(
+      'click',
+      (e) => {
+        if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+        const anchor = e.target.closest ? e.target.closest('a[href]') : null;
+        if (!anchor) return;
+        const pane = state.panes.find((p) => p.host && p.host.contains(anchor));
+        if (!pane) return;
+        e.preventDefault();
+        e.stopPropagation();
+        followLink(pane, anchor.getAttribute('href') || '');
+      },
+      true
+    );
+  }
+
+  /** GitHub-style heading slug, enough to resolve in-document `#anchor` links */
+  function slugifyHeading(s) {
+    return String(s)
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, '-')
+      .replace(/[^\w\u4e00-\u9fff-]/g, '');
+  }
+
+  function scrollToAnchor(pane, anchor) {
+    if (!anchor) return;
+    const want = slugifyHeading(anchor);
+    const headings = renderedHeadings(pane);
+    const at = headings.findIndex(
+      (h) => (h.id && h.id === anchor) || slugifyHeading(h.textContent || '') === want
+    );
+    if (at < 0) {
+      showToast(`没有找到标题锚点 #${anchor}`, 'warn');
+      return;
+    }
+    scrollToHeading(pane, at);
+  }
+
+  function followLink(pane, href) {
+    const target = String(href || '').trim();
+    if (!target) return;
+    if (target.startsWith('#')) {
+      scrollToAnchor(pane, decodeURIComponent(target.slice(1)));
+      return;
+    }
+    if (/^(https?|mailto):/i.test(target)) {
+      // Electron routes window.open through setWindowOpenHandler, which hands
+      // http(s) to the system browser and denies the in-app window.
+      window.open(target, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    if (/^[a-z][a-z0-9+.-]*:/i.test(target)) {
+      showToast(`不支持的链接协议：${target.slice(0, 48)}`, 'warn');
+      return;
+    }
+    const hashAt = target.indexOf('#');
+    const filePart = hashAt >= 0 ? target.slice(0, hashAt) : target;
+    const hash = hashAt >= 0 ? decodeURIComponent(target.slice(hashAt + 1)) : '';
+    if (!filePart) {
+      scrollToAnchor(pane, hash);
+      return;
+    }
+    const rel = resolveDocAssetPath(pane.activePath, filePart);
+    if (!rel) return;
+    if (!isMarkdownPath(rel)) {
+      // Opening a binary through the text editor would show mojibake, and there
+      // is no "open with the OS" bridge — say so instead of pretending.
+      showToast(`只能在应用内打开 Markdown 文件：${rel}`, 'warn');
+      return;
+    }
+    openFile(rel, { paneId: pane.id })
+      .then(() => {
+        if (!hash) return;
+        const live = getPane(pane.id) || getActivePane();
+        if (live) whenPaneRendered(live, () => scrollToAnchor(live, hash));
+      })
+      .catch((err) => showToast(`打不开 ${rel}：${err.message}`, 'error'));
+  }
+
+  const PASTE_URL_RE = /^(?:https?:\/\/|www\.)[^\s<>"'`]+$/i;
+
+  /**
+   * Pasting a URL while text is selected should link that text, not replace it.
+   * execCommand('createLink') edits the live contenteditable and fires the same
+   * native input event bold/italic go through, so vditor's DOM→markdown pass
+   * and its undo record both still run — building the markdown by hand and
+   * calling setValue would lose the caret and the undo stack.
+   */
+  function linkifyPaste(pane, e) {
+    const data = e.clipboardData;
+    if (!data) return false;
+    const text = (data.getData('text/plain') || '').trim();
+    if (!text || !PASTE_URL_RE.test(text)) return false;
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || sel.isCollapsed) return false;
+    const selected = sel.toString();
+    if (!selected.trim() || selected.includes('\n')) return false;
+    if (paneFromNode(sel.anchorNode) !== pane) return false;
+    if (selectionInCodeBlock(sel)) return false;
+    const host = sel.anchorNode
+      ? sel.anchorNode.nodeType === 1
+        ? sel.anchorNode
+        : sel.anchorNode.parentElement
+      : null;
+    // Already inside a link: the plain paste (replace the URL) is what's meant
+    if (host && host.closest('a')) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    document.execCommand('createLink', false, /^www\./i.test(text) ? `https://${text}` : text);
+    onVditorInput(pane);
+    showToast('已把选中文字变成链接');
+    return true;
+  }
+
   // ───────── Outline (left panel) ─────────
   function updateOutline() {
     if (!el.outlineList) return;
@@ -2787,6 +3077,7 @@
       });
       el.outlineList.appendChild(btn);
     });
+    syncOutlineActive();
   }
 
   /**
@@ -2827,13 +3118,65 @@
     return items;
   }
 
+  /**
+   * Rendered headings in the same order parseHeadings lists them — the outline
+   * addresses them by index, so the two sequences must agree. Headings inside a
+   * preview layer are excluded: a raw-HTML block may contain an <h2> that is
+   * not a markdown heading and would shift every index after it.
+   */
+  function renderedHeadings(pane) {
+    if (!pane || !pane.host) return [];
+    return [...pane.host.querySelectorAll('h1,h2,h3,h4,h5,h6')].filter(
+      (h) => !h.closest('.vditor-wysiwyg__preview')
+    );
+  }
+
   /** Scroll to the Nth rendered heading — matching by text jumps to the wrong
    *  one whenever a document repeats a heading (e.g. several "示例"). */
   function scrollToHeading(pane, index) {
-    if (!pane || !pane.host) return;
-    const headings = pane.host.querySelectorAll('h1,h2,h3,h4,h5,h6');
-    const target = headings[index];
+    const target = renderedHeadings(pane)[index];
     if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  // ── Scroll-follow: the outline should say where the reader currently is ──
+  let outlineSyncPending = false;
+
+  function scheduleOutlineSync() {
+    if (outlineSyncPending) return;
+    outlineSyncPending = true;
+    requestAnimationFrame(() => {
+      outlineSyncPending = false;
+      syncOutlineActive();
+    });
+  }
+
+  /**
+   * Index of the last heading at or above the reading line (a little below the
+   * top edge, so a heading becomes "current" as it reaches the top). Content
+   * before the first heading belongs to it as far as the reader is concerned.
+   */
+  function currentHeadingIndex(pane) {
+    const host = pane && pane.host;
+    if (!host) return -1;
+    const headings = renderedHeadings(pane);
+    if (!headings.length) return -1;
+    const line = host.getBoundingClientRect().top + 80;
+    let at = -1;
+    for (let i = 0; i < headings.length; i++) {
+      if (headings[i].getBoundingClientRect().top > line) break;
+      at = i;
+    }
+    return at < 0 ? 0 : at;
+  }
+
+  function syncOutlineActive() {
+    if (!el.outlineList) return;
+    const items = $$('.outline-item', el.outlineList);
+    if (!items.length) return;
+    const at = currentHeadingIndex(getActivePane());
+    items.forEach((node, i) => node.classList.toggle('active', i === at));
+    // Only chase the highlight while the panel is actually on screen
+    if (isOutlineOpen() && items[at]) items[at].scrollIntoView({ block: 'nearest' });
   }
 
   function toggleOutlinePanel() {
@@ -2853,13 +3196,24 @@
     if (el.searchOverlay) el.searchOverlay.hidden = true;
   }
 
-  function setSidePanel(name) {
-    if (name === 'search') openSearchOverlay();
+  function searchOptions() {
+    return {
+      caseSensitive: !!(el.searchCase && el.searchCase.checked),
+      word: !!(el.searchWord && el.searchWord.checked),
+      regex: !!(el.searchRegex && el.searchRegex.checked),
+    };
   }
+
+  // Typing fires one request per 280ms; a slow early answer must never
+  // overwrite the results of a later, narrower query.
+  let searchSeq = 0;
 
   async function runSearch() {
     const q = el.searchInput.value.trim();
+    el.searchMeta.classList.remove('error');
+    el.searchInput.classList.remove('invalid');
     if (!q) {
+      searchSeq++;
       el.searchResults.innerHTML = '';
       el.searchMeta.textContent = '';
       return;
@@ -2868,20 +3222,66 @@
       el.searchMeta.textContent = '请先打开文件夹';
       return;
     }
+    const seq = ++searchSeq;
     el.searchMeta.textContent = '搜索中…';
+    const opts = searchOptions();
+    const params = new URLSearchParams({
+      q,
+      case: opts.caseSensitive ? '1' : '0',
+      word: opts.word ? '1' : '0',
+      regex: opts.regex ? '1' : '0',
+    });
     try {
-      const caseSensitive = el.searchCase.checked ? '1' : '0';
-      const data = await api(
-        `/api/search?q=${encodeURIComponent(q)}&case=${caseSensitive}`
-      );
-      el.searchMeta.textContent = `共 ${data.count} 处匹配`;
-      renderSearchResults(data.results, q);
+      const data = await api(`/api/search?${params.toString()}`);
+      if (seq !== searchSeq) return;
+      // Locating a hit in the rendered view depends on how it was matched;
+      // carry the flag on the hit rather than re-reading a checkbox that may
+      // have moved on by the time the row is clicked.
+      for (const hit of data.results) hit.caseSensitive = opts.caseSensitive;
+      el.searchMeta.textContent = describeSearchMeta(data);
+      renderSearchResults(data.results);
     } catch (e) {
+      if (seq !== searchSeq) return;
+      // A bad regex is the user's typing, not a failure — mark the input
+      el.searchInput.classList.toggle('invalid', opts.regex && e.status === 400);
+      el.searchMeta.classList.add('error');
       el.searchMeta.textContent = e.message;
+      el.searchResults.innerHTML = '';
     }
   }
 
-  function renderSearchResults(results, q) {
+  function describeSearchMeta(data) {
+    const parts = [`共 ${data.count} 处匹配${data.truncated ? '（已截断）' : ''}`];
+    if (data.files != null) parts.push(`扫描 ${data.scanned}/${data.files} 个文件`);
+    if (data.timedOut) parts.push(`${data.timedOut} 个文件因正则超时被跳过`);
+    if (data.elapsed != null) parts.push(`${data.elapsed}ms`);
+    return parts.join(' · ');
+  }
+
+  /**
+   * Preview line with the matches marked, built from the offsets the server
+   * computed. The client cannot re-derive them itself in regex mode, and doing
+   * it with innerHTML would put file content into markup.
+   */
+  function searchPreviewNode(hit) {
+    const frag = document.createDocumentFragment();
+    const text = String(hit.preview || '');
+    let at = 0;
+    for (const span of Array.isArray(hit.ranges) ? hit.ranges : []) {
+      const start = Number(span[0]);
+      const len = Number(span[1]);
+      if (!Number.isFinite(start) || !Number.isFinite(len) || len <= 0 || start < at) continue;
+      frag.appendChild(document.createTextNode(text.slice(at, start)));
+      const mark = document.createElement('mark');
+      mark.textContent = text.slice(start, start + len);
+      frag.appendChild(mark);
+      at = start + len;
+    }
+    frag.appendChild(document.createTextNode(text.slice(at)));
+    return frag;
+  }
+
+  function renderSearchResults(results) {
     el.searchResults.innerHTML = '';
     if (!results.length) {
       el.searchResults.innerHTML =
@@ -2901,18 +3301,130 @@
       for (const hit of hits) {
         const row = document.createElement('div');
         row.className = 'search-hit';
-        const preview = escapeHtml(hit.preview);
-        const re = new RegExp(escapeRegExp(q), el.searchCase.checked ? 'g' : 'gi');
-        const marked = preview.replace(re, (m) => `<mark>${m}</mark>`);
-        row.innerHTML = `<span class="ln">${hit.line}</span>${marked}`;
-        row.title = hit.preview;
-        row.addEventListener('click', () => {
-          closeSearchOverlay();
-          openFile(path);
-        });
+        const ln = document.createElement('span');
+        ln.className = 'ln';
+        ln.textContent = hit.line;
+        row.appendChild(ln);
+        row.appendChild(searchPreviewNode(hit));
+        row.title = `${hit.path}:${hit.line}:${hit.column}`;
+        row.addEventListener('click', () => openSearchHit(hit));
         el.searchResults.appendChild(row);
       }
     }
+  }
+
+  /** 0-based offset of a 1-based line/column pair, or -1 when out of range */
+  function offsetOfLineColumn(text, line, column) {
+    const lines = String(text).split('\n');
+    if (!(line >= 1) || line > lines.length) return -1;
+    let at = 0;
+    for (let i = 0; i < line - 1; i++) at += lines[i].length + 1;
+    return at + Math.max(0, (Number(column) || 1) - 1);
+  }
+
+  /**
+   * The editor mounts asynchronously (vditor calls `after` once the document is
+   * laid out), so anything that needs the rendered DOM has to wait for it.
+   */
+  function whenPaneRendered(pane, fn, tries = 40) {
+    if (!pane) return;
+    if (pane.plainEl || (pane.vditor && pane.host && pane.host.querySelector('pre.vditor-reset'))) {
+      fn();
+      return;
+    }
+    if (tries <= 0) return;
+    setTimeout(() => whenPaneRendered(pane, fn, tries - 1), 50);
+  }
+
+  /**
+   * Nth occurrence of `needle` in the rendered text as a Range.
+   * Markdown offsets do not survive rendering (syntax markers and link targets
+   * never reach the DOM), which is why the server counts occurrences of the
+   * matched text: that count is the only thing both views agree on. When even
+   * that fails — the text is inside a URL, say — fall back to the first hit
+   * rather than leaving the reader with no idea where the match was.
+   */
+  function rangeOfOccurrence(map, needle, occ, caseSensitive) {
+    const term = caseSensitive ? String(needle || '') : String(needle || '').toLowerCase();
+    if (!term) return null;
+    const text = caseSensitive ? map.text : map.text.toLowerCase();
+    let at = -1;
+    let found = -1;
+    for (let i = 0, want = Math.max(0, Number(occ) || 0); i <= want; i++) {
+      found = text.indexOf(term, at + 1);
+      if (found === -1) break;
+      at = found;
+    }
+    if (found === -1) found = text.indexOf(term);
+    if (found === -1) return null;
+    return rangeFromTextMap(map, found, found + term.length);
+  }
+
+  const SEARCH_HL = 'md-search-hit';
+  let searchFlashTimer = null;
+
+  /**
+   * Mark the jumped-to match briefly. The Custom Highlight API decorates a
+   * Range without inserting a node, so the document the editor serializes is
+   * untouched; the fallback box lives on .pane, outside the contenteditable,
+   * for the same reason.
+   */
+  function flashRange(pane, range) {
+    if (supportsHighlights()) {
+      CSS.highlights.set(SEARCH_HL, new Highlight(range));
+      clearTimeout(searchFlashTimer);
+      searchFlashTimer = setTimeout(() => CSS.highlights.delete(SEARCH_HL), 2400);
+      return;
+    }
+    const root = pane.root;
+    if (!root) return;
+    const rect = range.getBoundingClientRect();
+    if (!rect.width && !rect.height) return;
+    const rootRect = root.getBoundingClientRect();
+    const box = document.createElement('div');
+    box.className = 'reveal-flash';
+    box.style.left = `${Math.round(rect.left - rootRect.left)}px`;
+    box.style.top = `${Math.round(rect.top - rootRect.top)}px`;
+    box.style.width = `${Math.round(rect.width)}px`;
+    box.style.height = `${Math.round(rect.height)}px`;
+    root.appendChild(box);
+    setTimeout(() => box.remove(), 1700);
+  }
+
+  function revealSearchHit(pane, hit) {
+    if (pane.plainEl) {
+      const value = pane.plainEl.value;
+      const start = offsetOfLineColumn(value, hit.line, hit.column);
+      if (start < 0) return;
+      const end = Math.min(value.length, start + String(hit.match || '').length);
+      selectInTextarea(pane.plainEl, start, end);
+      return;
+    }
+    const map = paneTextMap(pane);
+    if (!map) return;
+    const range = rangeOfOccurrence(map, hit.match, hit.occ, hit.caseSensitive);
+    if (!range) {
+      showToast(`已打开「${hit.path}」，但没能在页面中定位第 ${hit.line} 行的匹配`, 'warn');
+      return;
+    }
+    scrollRangeIntoView(pane, range);
+    if (supportsHighlights()) flashRange(pane, range);
+    // The box has to be placed after the smooth scroll settles, or it lands
+    // where the match used to be.
+    else setTimeout(() => flashRange(pane, range), 380);
+  }
+
+  async function openSearchHit(hit) {
+    closeSearchOverlay();
+    try {
+      await openFile(hit.path, { paneId: state.activePaneId });
+    } catch (e) {
+      showToast(`无法打开 ${hit.path}：${e.message}`, 'error');
+      return;
+    }
+    const pane = getActivePane();
+    if (!pane || pane.activePath !== hit.path) return;
+    whenPaneRendered(pane, () => revealSearchHit(pane, hit));
   }
 
   function escapeRegExp(s) {
@@ -3252,7 +3764,6 @@
     // when the layout did not actually change (typing lands here too).
     scheduleSessionSave();
     if (el.statusPanes) el.statusPanes.textContent = `${state.panes.length}`;
-    if (el.statusMode) el.statusMode.textContent = state.editorMode.toUpperCase();
     if (!doc) {
       el.statusPath.textContent = state.workspace || '';
       el.statusDirty.textContent = '';
@@ -3403,15 +3914,6 @@
         break;
       case 'export-md':
         exportAs('md');
-        break;
-      case 'mode-ir':
-        setEditorMode('ir');
-        break;
-      case 'mode-wysiwyg':
-        setEditorMode('wysiwyg');
-        break;
-      case 'mode-sv':
-        setEditorMode('sv');
         break;
       default:
         break;
@@ -4610,7 +5112,18 @@
       clearTimeout(state.searchTimer);
       state.searchTimer = setTimeout(runSearch, 280);
     });
-    el.searchCase?.addEventListener('change', runSearch);
+    el.searchInput?.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      clearTimeout(state.searchTimer);
+      runSearch();
+    });
+    [el.searchCase, el.searchWord, el.searchRegex].forEach((box) => {
+      box?.addEventListener('change', () => {
+        clearTimeout(state.searchTimer);
+        runSearch();
+      });
+    });
 
     el.contextMenu?.addEventListener('click', async (e) => {
       const btn = e.target.closest('button[data-action]');
@@ -4791,18 +5304,18 @@
   async function init() {
     await store.init();
     loadSettings();
-    // Clear legacy IR preference — product is Feishu-style WYSIWYG
+    // Legacy preference from when ir / sv were selectable — the app is
+    // WYSIWYG-only now, so drop any stored value instead of honouring it.
     store.removeItem('md-mode');
-    state.editorMode = 'wysiwyg';
     applyContentWidth(state.contentWidth);
     applyTheme(state.theme);
     applyChromeVisibility();
-    if (el.statusMode) el.statusMode.textContent = 'WYSIWYG';
 
     setupSidebarResizer();
     setupOutlineHover();
     setupWindowControls();
     setupFormatting();
+    setupLinks();
     bindEvents();
 
     if (!API_TOKEN) {

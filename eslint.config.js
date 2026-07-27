@@ -23,6 +23,9 @@ module.exports = [
       'build/**',
       'public/vendor/**',
       'samples/**',
+      // Agent git worktrees: full copies of the repo living inside it. Linting
+      // them reports every finding N+1 times and drowns the real output.
+      '.claude/**',
     ],
   },
 
@@ -55,7 +58,13 @@ module.exports = [
   },
 
   {
-    files: ['server/**/*.js', 'electron/**/*.js', 'test/**/*.js', 'eslint.config.js'],
+    files: [
+      'server/**/*.js',
+      'electron/**/*.js',
+      'test/**/*.js',
+      'scripts/**/*.js',
+      'eslint.config.js',
+    ],
     languageOptions: {
       globals: { ...globals.node },
     },

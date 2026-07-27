@@ -103,19 +103,9 @@ function createMenu() {
           click: () => mainWindow?.webContents.send('desktop:command', 'toggle-search'),
         },
         { type: 'separator' },
-        {
-          label: '写作模式 (IR)',
-          click: () => mainWindow?.webContents.send('desktop:command', 'mode-ir'),
-        },
-        {
-          label: '所见即所得',
-          click: () => mainWindow?.webContents.send('desktop:command', 'mode-wysiwyg'),
-        },
-        {
-          label: '源码分屏',
-          click: () => mainWindow?.webContents.send('desktop:command', 'mode-sv'),
-        },
-        { type: 'separator' },
+        // No editor-mode entries: the app is WYSIWYG-only by design (see the
+        // `mode` comment in initVditor). The ir / sv items that used to sit
+        // here produced a half-broken editor and were removed rather than fixed.
         {
           label: '向右分栏',
           accelerator: 'CmdOrCtrl+Shift+\\',

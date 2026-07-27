@@ -14,6 +14,7 @@
     "dist": "electron-builder --win",
     "dist:portable": "electron-builder --win portable",
     "test": "node --test test/",
+    "check:ui": "node scripts/ui-check.js",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",

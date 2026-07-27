@@ -436,7 +436,13 @@ async function getSearchFiles(root, useGitignore) {
  * Match spans per line, as [lineIndex, lineText, [[start, length], …]].
  * Deliberately free of closure references: the exact same source is
  * re-instantiated inside a vm context by scanTextGuarded().
+ *
+ * `var` throughout, and that is not an oversight: the body is stringified with
+ * Function.prototype.toString and re-parsed inside a vm context, so it must
+ * stay valid in the loosest possible parse mode with no reliance on the
+ * surrounding scope.
  */
+/* eslint-disable no-var */
 function scanText(content, re, maxLines, maxPerLine) {
   re.lastIndex = 0;
   // One pass over the whole file first. Most files do not match at all, and
@@ -462,6 +468,7 @@ function scanText(content, re, maxLines, maxPerLine) {
   }
   return out;
 }
+/* eslint-enable no-var */
 
 /*
  * A user-supplied regex can backtrack catastrophically and there is no way to
@@ -574,6 +581,9 @@ app.post('/api/workspace/open', async (req, res) => {
       return res.status(400).json({ error: 'Not a directory' });
     }
     workspaceRoot = abs;
+    // Every search cache is scoped to a root; switching workspaces makes all of
+    // them dead weight (the text cache in particular can hold 24 MB).
+    resetSearchCaches();
     startWatcher(abs);
     const tree = await buildTree(abs);
     res.json({ root: abs, name: path.basename(abs), tree });

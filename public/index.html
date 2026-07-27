@@ -240,20 +240,14 @@
     <button type="button" data-action="delete" class="danger">删除</button>
   </div>
 
-  <span id="status-mode" hidden></span>
+  <!--
+    Off-screen state carriers. #btn-save is the enable/disable handle the save
+    shortcut and the tab bar both read; #status-panes is the pane counter. The
+    long tail of stubs that used to live here (mode switches, dropdown shells,
+    outline rail) belonged to UI that no longer exists and is gone.
+  -->
   <span id="status-panes" hidden></span>
   <button type="button" id="btn-save" hidden disabled></button>
-  <button type="button" id="btn-outline" hidden></button>
-  <button type="button" id="btn-split" hidden></button>
-  <div id="dropdown-file" hidden></div>
-  <div id="dropdown-view" hidden></div>
-  <div id="panel-explorer"></div>
-  <div id="panel-search" hidden></div>
-  <div id="block-files"></div>
-  <div id="block-outline"></div>
-  <div id="outline-rail" hidden></div>
-  <button type="button" id="toggle-files" hidden></button>
-  <button type="button" id="toggle-outline-block" hidden></button>
 
   <!--
     Vditor loads its icon sprite with addScriptSync(), which injects the file

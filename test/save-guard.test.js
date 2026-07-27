@@ -101,9 +101,9 @@ test('guardExcerpt: numbered window around the line, ellipsis only when clipped'
   const out = guardExcerpt(text, 10, 2);
   assert.equal(out, '…\n8  L8\n9  L9\n10  L10\n11  L11\n12  L12\n…');
   // no leading ellipsis when the window already starts at the top
-  assert.match(guardExcerpt(text, 1, 2), /^1  L1\n/);
+  assert.match(guardExcerpt(text, 1, 2), /^1 {2}L1\n/);
   // no trailing ellipsis when it reaches the end
-  assert.match(guardExcerpt(text, 20, 2), /20  L20$/);
+  assert.match(guardExcerpt(text, 20, 2), /20 {2}L20$/);
 });
 
 test('guardExcerpt: line 0 (no divergence found) does not throw or go negative', () => {

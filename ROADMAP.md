@@ -40,19 +40,39 @@
 - [x] 文档内查找替换（Ctrl+F / Ctrl+H）——当前完全没有，使用频率最高的缺失
 - [x] 格式快捷键体系：焦点在编辑器时 Ctrl+B/I/K、Ctrl+1~6 让位给格式化（当前 Ctrl+B 被"收起侧栏"全局抢占）
 - [x] 选中文本悬浮格式工具条（工具栏当前被整体隐藏，无任何格式化入口）
-- [ ] 表格编辑体验：悬浮的插入/删除行列、对齐控件
-- [ ] 清理死菜单："写作模式 (IR)" 实际被强制归一为 WYSIWYG；明确产品方向（飞书式纯 WYSIWYG vs Typora 三模式）
-- [ ] 主题/切标签不再全量重建编辑器（undo 历史、光标、滚动全丢）：主题用 `vditor.setTheme()`，切标签保存/恢复滚动与光标
-- [ ] 链接体验：Ctrl+点击打开外链、相对 `.md` 链接应用内跳转、粘贴 URL 到选中文本自动成链接
+- [x] **表格编辑体验**：插入/删除行列 + 对齐控件其实一直都在——vditor 光标落进单元格就会弹出 `.vditor-panel--none`，
+  之前没人注意到是因为它长得不像工具条：一条 20px 高、无背景无阴影的图标带，压在表格上一行文字上，像是段落里的乱码。
+  没有重写命令（vditor 的实现才是与 undo / markdown 往返一致的那个），只把它重做成浮起的卡片：26px 按钮、圆角阴影、
+  当前对齐高亮、行×列输入框可用。真实应用实测：控件齐全（插入/删除行列、左中右对齐）、点"插入行"表格真的多一行且文档转脏、
+  点"居中"表头 `align="center"` 生效。
+- [x] **清理死菜单**：视图菜单里的「写作模式 (IR)」「所见即所得」「源码分屏」全部删掉，`setEditorMode` / `state.editorMode`
+  一并删除。产品方向就此定为**飞书式纯 WYSIWYG**：格式化命令、查找高亮、大纲、写盘往返检查全都只读 wysiwyg DOM，
+  那三个菜单项只能产出一个半坏的编辑器。顺带清掉 index.html 里 11 个早已无人引用的占位节点。
+- [x] **主题/切标签不再全量重建编辑器**：`applyTheme` 改走 `vditor.setTheme(theme, contentTheme, codeTheme)`；
+  滚动位置与光标按路径记在 `state.scroll` / `state.caret`，`initVditor` 每次挂载都还原（切标签、改主题、恢复草稿同一条路）。
+  真实应用实测：切主题后编辑器 DOM 节点是同一个（undo 栈长度与 lastText 完全不变）、滚动停在 600px、
+  Ctrl+Z 仍能撤销切主题之前打的字。附带修掉 mermaid：它把配色烤进 SVG 且拒绝重画已处理的图，切主题后从
+  可编辑 `<pre>` 取回源码再让 vditor 重渲染。
+- [x] **链接体验**：Ctrl+点击外链走系统浏览器（`window.open` → 主进程 `setWindowOpenHandler` → `shell.openExternal`）、
+  相对 `.md` 应用内打开、`#锚点` 按标题 slug 滚动、粘贴 URL 到选区变链接（`execCommand('createLink')`，
+  与加粗走同一条原生 input 通道，因此 undo 与 markdown 往返都正常）。四条都在真实应用里实测过。
+  非 Markdown 的相对链接明确提示不支持，而不是用文本编辑器打开二进制文件显示乱码。
 
 ### 文件与导航
 - [x] Ctrl+P 文件名模糊快速打开
 - [ ] 双击 .md 用本应用打开：fileAssociations + 启动参数处理 + 无工作区单文件模式 + 单实例锁
-- [x] 全局搜索结果跳转到具体行并高亮（现在只是打开文件）；补正则/全词选项
+- [x] **全局搜索结果跳转到具体行并高亮；补正则/全词选项** —— 复查时发现这一条此前被误标为完成：服务端的
+  regex / word / preview ranges / occ 都在，`index.html` 里的两个复选框和 `::highlight(md-search-hit)`、`.reveal-flash`
+  样式也在，但 `app.js` 从来没有接线：只读 `case`，点结果只 `openFile(path)`。现已补齐——选项传到服务端、
+  高亮用服务端给的 ranges 渲染（不拼 innerHTML）、点结果打开文件并定位；纯文本文件按行列做真实选区，
+  WYSIWYG 用服务端的 `occ`（第几次出现）在渲染文本里定位后用 Custom Highlight API 闪一下。
+  还加了请求序号，避免慢的旧请求覆盖新结果。真实应用实测 6 项。
 - [x] 大纲三处修复：按序号跳转（重复标题跳错）、忽略代码块内 `#`、滚动跟随高亮当前章节
+  （**滚动跟随此前同样是漏项**，只有点击才会高亮；现按"阅读线"取当前章节，rAF 节流，实测滚到第 3 个标题时高亮跟到第 3 项）
 - [x] 会话恢复：重启恢复上次打开的标签、分栏、滚动位置（现在只恢复工作区）
 - [ ] 树内拖拽移动文件、复制路径、在系统资源管理器中显示、最近打开的文件夹列表
 - [x] 标签操作：Ctrl+W 关标签（当前直接关窗口）、Ctrl+Tab 切换、中键关闭
+  （**中键关闭此前也是漏项**，现已补上，并吞掉 mousedown 以免 Chromium 起自动滚动光标）
 
 ## P2 — 展示力与导出
 
@@ -79,8 +99,16 @@
 ## 工程化
 
 - [x] README
-- [x] 测试骨架：`npm test`（node:test，49 项：server API 鉴权/冲突、大纲解析、CSP 静态检查）
-- [x] eslint + prettier（`npm run lint` / `npm run format`）；GitHub Actions 待办
+- [x] 测试骨架：`npm test`（node:test，64 项：server API 鉴权/冲突、大纲解析、写盘守卫、CSP 静态检查）
+- [x] **真实应用端到端检查：`npm run check:ui`**（`scripts/cdp.js` + `scripts/ui-check.js`）。
+  这一批的功能全是渲染进程里的行为——弹出层有没有出现、切主题会不会丢 undo、点搜索结果有没有滚到位——
+  单测看不见，只能驱动真的 Electron 应用。CDP 通道用 `--user-data-dir` 指向临时目录，
+  因此检查永远不会碰到开发者自己的 prefs.json / 崩溃草稿。当前 17 项。
+- [x] eslint + prettier（`npm run lint` / `npm run format`）；GitHub Actions 待办。
+  顺手把 `npm run lint` 从 2153 个错误降到 0：`.claude/worktrees/**`（仓库内的 git worktree 副本）加进 ignores、
+  `scripts/**` 补上 Node globals、`scanText` 的 `var`（要被 stringify 后丢进 vm，故意如此）就地标注。
+  期间 eslint 抓出一个真 bug：`closePane()` 调了不存在的 `loadIntoVditor`，关闭分栏必抛 ReferenceError，
+  后面的大纲 / 状态栏 / 文件树刷新全被跳过。
 - [ ] `app.js`（~2000 行单文件）拆模块：tree / panes / editor / search / outline / settings
 - [ ] electron-log 错误落盘
 - [ ] electron-updater 自动更新

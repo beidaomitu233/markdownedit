@@ -1003,6 +1003,77 @@ body:not(.is-electron) .win-controls { display: none !important; }
   border-color: var(--border-soft) !important;
   color: var(--fg) !important;
 }
+
+/*
+ * Block popover — the insert/delete row & column and alignment controls that
+ * appear while the caret is in a table (also used for links, images and code
+ * fences). Vditor positions it 21px above the block, i.e. on top of whatever
+ * line precedes it, and ships it as a bare 20px strip of icons: functional, but
+ * it read as glyphs pasted into the paragraph above the table. Same buttons,
+ * dressed as a floating toolbar so the overlap reads as "hovering".
+ */
+.vditor-host .vditor-panel--none {
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 3px 4px;
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  transform: translateY(-9px);
+  white-space: nowrap;
+}
+.vditor-host .vditor-panel--none button {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 5px;
+  color: var(--fg-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.12s, color 0.12s;
+}
+.vditor-host .vditor-panel--none button svg {
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+}
+.vditor-host .vditor-panel--none button:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+/* vditor marks the active alignment with this class */
+.vditor-host .vditor-panel--none button.vditor-icon--current {
+  color: var(--fg-accent);
+  background: var(--bg-active);
+}
+/*
+ * Inputs in the popover: the row × column size boxes, and the URL / alt / title
+ * fields of the link and image popovers. Vditor sets each one's width inline
+ * (42px for the size boxes, 120px for a URL), so only the looks are set here —
+ * a `width` would be ignored for some and would squash the rest.
+ */
+.vditor-host .vditor-panel--none input {
+  min-width: 36px;
+  height: 24px;
+  margin: 0 1px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--fg);
+  background: var(--bg-input);
+  border: 1px solid var(--border-soft);
+  border-radius: 5px;
+  outline: none;
+}
+.vditor-host .vditor-panel--none input:focus {
+  border-color: var(--border-focus);
+}
+.vditor-host .vditor-panel--none span {
+  padding: 0 2px;
+  font-size: 11px;
+  color: var(--fg-muted);
+}
 /* Prevent "click shows raw md" feel: hide preview dual panels in sv if used */
 .vditor-host .vditor-preview { background: var(--bg) !important; }
 
