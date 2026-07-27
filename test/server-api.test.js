@@ -278,6 +278,72 @@ const exists = (p) => fsp.access(p).then(
   () => false
 );
 
+// ───────── encoding detection ─────────
+/*
+ * A legacy Chinese-Windows file is GBK, and reading it as UTF-8 produces U+FFFD
+ * for every character — which a later save would write back as the actual file
+ * content. Detection has to happen before the string ever exists.
+ */
+
+test('/api/file decodes a GBK document and says so', async () => {
+  // 中文测试 in GBK (CP936)
+  const gbk = Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0xb2, 0xe2, 0xca, 0xd4, 0x0a]);
+  await fsp.writeFile(path.join(workspace, 'legacy.txt'), gbk);
+  const res = await request(`/api/file?path=${q('legacy.txt')}`, { token });
+  assert.equal(res.status, 200, res.text);
+  assert.equal(res.json.encoding, 'gbk');
+  assert.equal(res.json.content, '中文测试\n');
+  assert.ok(!res.json.content.includes('\uFFFD'), 'no replacement characters');
+});
+
+test('/api/file leaves valid UTF-8 alone', async () => {
+  await fsp.writeFile(path.join(workspace, 'modern.md'), '# 中文测试\n', 'utf8');
+  const res = await request(`/api/file?path=${q('modern.md')}`, { token });
+  assert.equal(res.json.encoding, 'utf8');
+  assert.equal(res.json.bom, false);
+  assert.equal(res.json.content, '# 中文测试\n');
+});
+
+test('/api/file reports a UTF-8 BOM and strips it from the content', async () => {
+  await fsp.writeFile(
+    path.join(workspace, 'bom.md'),
+    Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('# 有 BOM\n', 'utf8')])
+  );
+  const res = await request(`/api/file?path=${q('bom.md')}`, { token });
+  assert.equal(res.json.encoding, 'utf8');
+  assert.equal(res.json.bom, true);
+  assert.equal(res.json.content, '# 有 BOM\n');
+});
+
+test('/api/file PUT keeps a BOM when told to, and never adds one otherwise', async () => {
+  const withBom = await request('/api/file', {
+    method: 'PUT',
+    token,
+    body: { path: 'bom.md', content: '# 改了\n', bom: true },
+  });
+  assert.equal(withBom.status, 200, withBom.text);
+  const raw = await fsp.readFile(path.join(workspace, 'bom.md'));
+  assert.deepEqual(raw.subarray(0, 3), Buffer.from([0xef, 0xbb, 0xbf]));
+
+  await request('/api/file', {
+    method: 'PUT',
+    token,
+    body: { path: 'modern.md', content: '# 改了\n' },
+  });
+  const plain = await fsp.readFile(path.join(workspace, 'modern.md'));
+  assert.notDeepEqual(plain.subarray(0, 3), Buffer.from([0xef, 0xbb, 0xbf]));
+});
+
+test('search finds Chinese text inside a GBK file', async () => {
+  // Reading it as UTF-8 would leave nothing to match
+  const res = await request(`/api/search?q=${q('中文测试')}&token=${q(token)}`);
+  assert.equal(res.status, 200, res.text);
+  assert.ok(
+    res.json.results.some((r) => r.path === 'legacy.txt'),
+    `GBK file not found: ${JSON.stringify(res.json.results.map((r) => r.path))}`
+  );
+});
+
 // ───────── /api/move: tree drag & drop ─────────
 /*
  * The client only decides *where* a drop landed; every rule about whether the

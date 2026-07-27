@@ -130,6 +130,46 @@ const TEXT_EXTS = new Set([
   '.csv',
 ]);
 
+/*
+ * Text decoding.
+ *
+ * Reading everything as UTF-8 turns a legacy Chinese-Windows file (GBK / CP936,
+ * which is what most .txt files written by older tools on this platform are)
+ * into a wall of U+FFFD — and then saving would write that damage back. The
+ * check is a strict UTF-8 decode: it throws on the first invalid sequence, and
+ * valid UTF-8 is never valid-looking GBK by accident in the other direction, so
+ * "not UTF-8" is a reliable signal to try GBK.
+ *
+ * There is no GBK *encoder* in Node, so a GBK file can only ever be written back
+ * as UTF-8. That is a change to the user's file, so the client says so before the
+ * first save rather than converting silently.
+ */
+const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+
+function isValidUtf8(buf) {
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(buf);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** @returns {{content: string, encoding: 'utf8'|'gbk', bom: boolean}} */
+function decodeText(buf) {
+  const bom = buf.length >= 3 && buf.subarray(0, 3).equals(UTF8_BOM);
+  const body = bom ? buf.subarray(3) : buf;
+  if (bom || isValidUtf8(body)) {
+    return { content: body.toString('utf8'), encoding: 'utf8', bom };
+  }
+  try {
+    return { content: new TextDecoder('gbk').decode(body), encoding: 'gbk', bom: false };
+  } catch {
+    // No GBK decoder available (ICU-less build): fall back rather than fail
+    return { content: body.toString('utf8'), encoding: 'utf8', bom: false };
+  }
+}
+
 function broadcast(msg) {
   const data = JSON.stringify(msg);
   for (const client of wss.clients) {
@@ -300,7 +340,9 @@ async function readSearchText(abs) {
       const buf = await fsp.readFile(abs);
       // A NUL byte in the first 8 KiB is the cheap, universal "binary" tell.
       // Deciding on the Buffer avoids decoding megabytes of garbage as UTF-8.
-      if (!buf.subarray(0, 8192).includes(0)) text = buf.toString('utf8');
+      // Same decoder as /api/file, so a GBK document is searchable in Chinese
+      // instead of matching nothing.
+      if (!buf.subarray(0, 8192).includes(0)) text = decodeText(buf).content;
     } catch {
       text = null;
     }
@@ -610,11 +652,14 @@ app.get('/api/file', async (req, res) => {
     const abs = resolveSafe(String(rel));
     const stat = await fsp.stat(abs);
     if (!stat.isFile()) return res.status(400).json({ error: 'Not a file' });
-    const content = await fsp.readFile(abs, 'utf8');
+    const decoded = decodeText(await fsp.readFile(abs));
     res.json({
       path: toRel(abs),
       name: path.basename(abs),
-      content,
+      content: decoded.content,
+      encoding: decoded.encoding,
+      bom: decoded.bom,
+      size: stat.size,
       mtime: stat.mtimeMs,
     });
   } catch (e) {
@@ -624,7 +669,7 @@ app.get('/api/file', async (req, res) => {
 
 app.put('/api/file', async (req, res) => {
   try {
-    const { path: rel, content, baseMtime } = req.body || {};
+    const { path: rel, content, baseMtime, bom } = req.body || {};
     if (!rel) return res.status(400).json({ error: 'path required' });
     const abs = resolveSafe(String(rel));
     if (baseMtime !== undefined && baseMtime !== null) {
@@ -638,7 +683,10 @@ app.put('/api/file', async (req, res) => {
       }
     }
     await fsp.mkdir(path.dirname(abs), { recursive: true });
-    await fsp.writeFile(abs, content ?? '', 'utf8');
+    // A file that had a UTF-8 BOM keeps it: dropping it is a change to the file
+    // that some Windows tools do notice, and nobody asked for it.
+    const body = Buffer.from(String(content ?? ''), 'utf8');
+    await fsp.writeFile(abs, bom ? Buffer.concat([UTF8_BOM, body]) : body);
     const stat = await fsp.stat(abs);
     res.json({ ok: true, path: toRel(abs), mtime: stat.mtimeMs });
   } catch (e) {

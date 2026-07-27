@@ -53,7 +53,9 @@ const FIXTURES = {
     '',
     '[外部链接](https://example.com/page)',
     '',
-    filler('链', 10),
+    // Long enough that jumping to 第二节 must actually scroll, whatever the
+    // window size and font settings happen to be
+    filler('链', 30),
     '',
     '## 第二节',
     '',
@@ -75,6 +77,38 @@ function record(name, ok, detail) {
   console.log(`  ${mark}  ${name}${detail ? ` — ${detail}` : ''}`);
 }
 
+/**
+ * Is CDP input still reaching the page? A failure that leaves a native dialog or
+ * a focus trap behind makes every later check fail for a reason that has nothing
+ * to do with what it was testing, and the message never says so.
+ */
+async function diagnose() {
+  try {
+    await client.evaluate(`
+      if (!window.__probeBound) {
+        window.__probeBound = true;
+        window.__keys = 0;
+        document.addEventListener('keydown', () => { window.__keys++; }, true);
+      }
+      window.__keysBefore = window.__keys;
+      return true;
+    `);
+    await client.key('F13', { code: 'F13', keyCode: 124 });
+    return await client.evaluate(`
+      const overlays = [...document.querySelectorAll('.overlay, .context-menu')]
+        .filter((n) => !n.hidden).map((n) => n.id || n.className);
+      const active = document.activeElement;
+      return {
+        inputReaches: window.__keys > window.__keysBefore,
+        overlays,
+        active: active ? (active.id || active.tagName + '.' + active.className) : 'none',
+      };
+    `);
+  } catch (e) {
+    return { error: e.message };
+  }
+}
+
 async function check(name, fn) {
   const only = process.argv.slice(2);
   if (only.length && !only.some((frag) => name.includes(frag))) return;
@@ -82,7 +116,16 @@ async function check(name, fn) {
     const detail = await fn();
     record(name, true, typeof detail === 'string' ? detail : '');
   } catch (e) {
-    record(name, false, e.message);
+    const d = await diagnose();
+    const note =
+      d && d.inputReaches === false
+        ? ` [CDP input is not reaching the page; overlays: ${JSON.stringify(d.overlays)}, focus: ${d.active}]`
+        : d && d.overlays && d.overlays.length
+          ? ` [overlays up: ${JSON.stringify(d.overlays)}, focus: ${d.active}]`
+          : '';
+    record(name, false, e.message.split('\n')[0] + note);
+    // Never let one failure poison the checks that follow
+    await resetUi().catch(() => {});
   }
 }
 
@@ -194,6 +237,17 @@ async function makeWorkspace() {
     await fsp.mkdir(path.dirname(file), { recursive: true });
     await fsp.writeFile(file, body, 'utf8');
   }
+  // Over the rich-edit ceiling (200k characters, same as the save guard's)
+  await fsp.writeFile(
+    path.join(dir, 'huge.md'),
+    '# 大文件\n\n' + filler('巨', 12000) + '\n',
+    'utf8'
+  );
+  // 中文测试\n written as GBK (CP936), the way an older Windows tool would
+  await fsp.writeFile(
+    path.join(dir, 'gbk-note.txt'),
+    Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0xb2, 0xe2, 0xca, 0xd4, 0x0a])
+  );
   return dir;
 }
 
@@ -913,6 +967,105 @@ async function checkCopyRich() {
   });
 }
 
+async function checkRobustness() {
+  await check('big files: fall back to plain text, and can be forced back', async () => {
+    await cdp.openFile(client, 'huge.md');
+    const state = await client.waitFor(
+      `(() => {
+        const ta = document.querySelector('.plain-editor');
+        if (!ta) return null;
+        const note = document.getElementById('status-encoding');
+        return {
+          chars: ta.value.length,
+          note: note && !note.hidden ? note.textContent : '',
+          rich: !!document.querySelector('pre.vditor-reset'),
+        };
+      })()`,
+      20000,
+      'an over-ceiling markdown opens in the plain editor'
+    );
+    assert(!state.rich, 'the WYSIWYG editor was mounted for a huge document');
+    assert(/纯文本模式/.test(state.note), `status bar should say why: "${state.note}"`);
+
+    // and the escape hatch works
+    await client.key('P', { code: 'KeyP', keyCode: 80, modifiers: 10 });
+    await client.waitFor(`!document.getElementById('palette-overlay').hidden || null`, 5000);
+    await client.evaluate(`
+      const input = document.getElementById('palette-input');
+      input.value = '强制以富文本';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    `);
+    await client.waitFor(
+      `document.querySelectorAll('#palette-list .quickopen-item').length === 1 || null`,
+      4000
+    );
+    await client.key('Enter', { code: 'Enter', keyCode: 13 });
+    const forced = await client.waitFor(
+      `document.querySelector('pre.vditor-reset') ? 'rich' : null`,
+      30000,
+      'forcing rich edit mounts the WYSIWYG editor'
+    );
+    return `${Math.round(state.chars / 1024)} KB → plain ("${state.note}"), forced → ${forced}`;
+  });
+
+  await check('encoding: a GBK file reads correctly and asks before converting', async () => {
+    await cdp.openFile(client, 'gbk-note.txt');
+    const opened = await client.waitFor(
+      `(() => {
+        const ta = document.querySelector('.plain-editor');
+        const note = document.getElementById('status-encoding');
+        if (!ta) return null;
+        return { text: ta.value, note: note && !note.hidden ? note.textContent : '' };
+      })()`,
+      15000
+    );
+    assert(
+      opened.text.includes('中文测试'),
+      `GBK content was not decoded: ${JSON.stringify(opened.text.slice(0, 40))}`
+    );
+    assert(!opened.text.includes('\uFFFD'), 'replacement characters in the decoded text');
+    assert(/GBK/.test(opened.note), `status bar should show the encoding: "${opened.note}"`);
+
+    // Saving has to ask first — writing UTF-8 changes the file's encoding
+    await client.evaluate(`
+      const ta = document.querySelector('.plain-editor');
+      ta.focus();
+      ta.value = ta.value + '追加一行\\n';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    `);
+    await client.key('s', { modifiers: 2, code: 'KeyS', keyCode: 83 });
+    const dialog = await client.waitFor(
+      `(() => {
+        const modal = document.getElementById('confirm-modal');
+        if (!modal || modal.hidden) return null;
+        return {
+          title: document.getElementById('confirm-title').textContent,
+          ok: document.getElementById('confirm-ok').textContent,
+        };
+      })()`,
+      6000,
+      'the encoding-change confirmation appears'
+    );
+    await client.clickSelector('#confirm-ok');
+    // Scoped to this tab: other fixtures are legitimately dirty by now
+    const saved = await client.waitFor(
+      `(() => {
+        const tab = [...document.querySelectorAll('.pane .tab')]
+          .find((t) => t.title.startsWith('gbk-note.txt'));
+        return tab && !tab.classList.contains('dirty') ? 'saved' : null;
+      })()`,
+      8000,
+      'the GBK file is saved and its tab is no longer dirty'
+    );
+    const onDisk = await fsp.readFile(path.join(currentWorkspace, 'gbk-note.txt'), 'utf8');
+    assert(onDisk.includes('追加一行'), 'the edit did not reach the file');
+    assert(onDisk.includes('中文测试'), 'the original Chinese text was mangled by the save');
+    return `${dialog.title} → ${dialog.ok} · ${saved}, file is now valid UTF-8`;
+  });
+}
+
 async function checkTreeFileOps() {
   await check('tree: dragging a file onto a folder moves it on disk', async () => {
     // Open it first: the point of the check is that the open tab follows the
@@ -1234,6 +1387,7 @@ async function main() {
       checkSettingsDialog,
       checkPalette,
       checkCopyRich,
+      checkRobustness,
       // Last: it moves fixture files around and switches workspace
       checkTreeFileOps,
     ]) {

@@ -1263,6 +1263,8 @@ body:not(.is-electron) .win-controls { display: none !important; }
 }
 .status-right { display: flex; gap: 12px; }
 #status-dirty { color: var(--dirty); }
+#status-encoding { color: var(--dirty); }
+#status-encoding[hidden] { display: none !important; }
 
 /* Overlays */
 .overlay {

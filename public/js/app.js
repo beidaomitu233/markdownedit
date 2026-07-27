@@ -103,6 +103,7 @@
     statusPath: $('#status-path'),
     statusDirty: $('#status-dirty'),
     statusWords: $('#status-words'),
+    statusEncoding: $('#status-encoding'),
     statusPanes: $('#status-panes'),
     searchOverlay: $('#search-overlay'),
     searchInput: $('#search-input'),
@@ -1060,6 +1061,9 @@
             doc.content = file.content;
             doc.savedContent = file.content;
             doc.mtime = file.mtime;
+            // The external write may have changed the encoding too
+            doc.encoding = file.encoding || 'utf8';
+            doc.bom = !!file.bom;
             doc.externalNotice = false;
             clearDraft(doc.path);
             for (const pane of state.panes) {
@@ -1943,8 +1947,19 @@
       content: file.content,
       savedContent: file.content,
       mtime: file.mtime,
+      // 'utf8' | 'gbk' — see decodeText in server/index.js
+      encoding: file.encoding || 'utf8',
+      bom: !!file.bom,
     };
     state.docs.set(relPath, doc);
+    if (doc.encoding !== 'utf8') {
+      showToast(
+        `「${doc.name}」是 ${doc.encoding.toUpperCase()} 编码，已按该编码读取；` +
+          '保存时会转成 UTF-8（届时会再确认一次）',
+        'warn',
+        7000
+      );
+    }
     // Crash draft: mount the document first, then offer recovery. Blocking the
     // open on the prompt left the editor blank — and with a native confirm()
     // it froze the whole renderer while the answer was pending.
@@ -2432,6 +2447,51 @@
     updateOutline();
   }
 
+  /*
+   * Above this many characters, WYSIWYG is not offered.
+   *
+   * Two reasons, and the second is the important one:
+   *   - cost: every keystroke runs the whole document through lute
+   *     (markdown → DOM → markdown) plus a re-highlight. Past a couple of
+   *     hundred thousand characters that is seconds per keypress — the editor
+   *     looks hung, while the crash-draft timer keeps firing into a frozen UI.
+   *   - safety: this is exactly the size at which the round-trip save guard
+   *     gives up (GUARD_MAX_CHARS), because the check itself is too slow to run
+   *     on the UI thread. Editing in WYSIWYG *without* that guard is the one
+   *     combination that can silently reshape a document, so above the guard's
+   *     ceiling the editor drops to plain text, which never reformats anything.
+   *
+   * Counted in characters, not bytes: the cost tracks character count, and for
+   * CJK text the two differ by 3x.
+   */
+  const RICH_EDIT_MAX_CHARS = GUARD_MAX_CHARS;
+
+  function tooBigForRichEdit(doc, content) {
+    if (!doc || doc.forceRich) return false;
+    return String(content || '').length > RICH_EDIT_MAX_CHARS;
+  }
+
+  /** Let the user insist on the rich editor for the current document */
+  function forceRichEdit() {
+    const pane = getActivePane();
+    const doc = pane && pane.activePath ? state.docs.get(pane.activePath) : null;
+    if (!doc) {
+      showToast('请先打开一个文档', 'warn');
+      return;
+    }
+    if (!isMarkdownPath(doc.path)) {
+      showToast('这不是 Markdown 文件，只能用纯文本编辑', 'warn');
+      return;
+    }
+    if (!tooBigForRichEdit(doc, doc.content) && !doc.forceRich) {
+      showToast('这个文档已经是富文本编辑模式');
+      return;
+    }
+    doc.forceRich = true;
+    showToast('正在以富文本方式打开，大文档可能会卡顿', 'warn', 5000);
+    recreateVditor(pane);
+  }
+
   function initVditor(pane, content) {
     if (!pane.host) return;
     // Reading position and caret are remembered per path, so every remount
@@ -2444,8 +2504,21 @@
     if (pane.pendingScroll) pane.restoringView = true;
     destroyPaneEditor(pane);
     pane.host.innerHTML = '';
-    if (pane.activePath && !isMarkdownPath(pane.activePath)) {
+    const doc = pane.activePath ? state.docs.get(pane.activePath) : null;
+    const big = tooBigForRichEdit(doc, content);
+    if (pane.activePath && (!isMarkdownPath(pane.activePath) || big)) {
       initPlainEditor(pane, content);
+      if (big && !doc.bigNotice) {
+        doc.bigNotice = true;
+        showToast(
+          `「${doc.name}」约 ${Math.round(content.length / 10000) / 10} 万字符，` +
+            `超过 ${RICH_EDIT_MAX_CHARS / 10000} 万字，已改用纯文本编辑：` +
+            '富文本模式在这个体量下会卡死，而且保存前的往返检查也无法运行。' +
+            '需要富文本可在命令面板里强制打开',
+          'warn',
+          9000
+        );
+      }
       return;
     }
     const hostId = `vditor-${pane.id}-${Date.now()}`;
@@ -2848,6 +2921,37 @@
       state.guardAccepted.set(doc.path, doc.content);
     }
 
+    /*
+     * A non-UTF-8 file can only be written back as UTF-8 (Node has no GBK
+     * encoder), which changes the file on disk in a way the user did not ask
+     * for — so ask once, before the first write. Autosave and the quit path
+     * refuse instead of prompting, exactly like the round-trip guard.
+     */
+    if (doc.encoding && doc.encoding !== 'utf8') {
+      if (silent || quitting) {
+        if (!doc.encodingNotice) {
+          doc.encodingNotice = true;
+          showToast(
+            `「${doc.name}」是 ${doc.encoding.toUpperCase()} 编码，需要手动按 Ctrl+S 确认转码后才能保存`,
+            'warn',
+            6000
+          );
+        }
+        return false;
+      }
+      const ok = await askConfirm({
+        title: '保存会改变文件编码',
+        lead: `「${doc.name}」原本是 ${doc.encoding.toUpperCase()} 编码。`,
+        detail:
+          '保存只能写成 UTF-8。文件内容不会变，但用只认 GBK 的旧程序打开它可能会显示乱码。',
+        confirmLabel: '转成 UTF-8 并保存',
+        cancelLabel: '暂不保存',
+      });
+      if (!ok) return false;
+      doc.encoding = 'utf8';
+      updateStatus();
+    }
+
     state.suppressFs = true;
     // Snapshot what we actually send: edits made while the request is in
     // flight must stay dirty rather than being marked saved.
@@ -2859,6 +2963,7 @@
           path: doc.path,
           content: sent,
           baseMtime: force ? null : doc.mtime,
+          bom: !!doc.bom,
         }),
       });
       doc.savedContent = sent;
@@ -4252,6 +4357,14 @@
       return;
     }
     el.statusPath.textContent = doc.path;
+    if (el.statusEncoding) {
+      // Say something only when it is worth saying
+      const notes = [];
+      if (doc.encoding && doc.encoding !== 'utf8') notes.push(doc.encoding.toUpperCase());
+      if (isMarkdownPath(doc.path) && tooBigForRichEdit(doc, doc.content)) notes.push('纯文本模式');
+      el.statusEncoding.textContent = notes.join(' · ');
+      el.statusEncoding.hidden = !notes.length;
+    }
     const dirty = isDirty(doc);
     el.statusDirty.textContent = dirty ? '未保存' : '';
     const text = doc.content || '';
@@ -5807,6 +5920,7 @@
       hint: 'Ctrl+\\',
       run: () => applyTheme(state.theme === 'dark' ? 'light' : 'dark'),
     },
+    { id: 'force-rich', title: '强制以富文本方式打开当前文件（大文件）', run: forceRichEdit },
     { id: 'zoom-in', title: '放大正文', hint: 'Ctrl+=', run: () => stepZoom(1) },
     { id: 'zoom-out', title: '缩小正文', hint: 'Ctrl+-', run: () => stepZoom(-1) },
     { id: 'zoom-reset', title: '恢复默认字号', hint: 'Ctrl+0', run: () => stepZoom(0) },
