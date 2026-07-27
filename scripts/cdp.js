@@ -189,6 +189,10 @@ class Client {
   }
 }
 
+// Note for anyone reaching for it: Electron does not implement the CDP `Browser`
+// domain, so there is no Browser.setWindowBounds here — the window can only be
+// resized through the app's own controls.
+
 async function connect() {
   const target = await waitForPageTarget();
   const ws = new WebSocket(target.webSocketDebuggerUrl, { perMessageDeflate: false });

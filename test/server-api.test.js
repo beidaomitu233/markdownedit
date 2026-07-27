@@ -273,6 +273,63 @@ test('/api/raw on a directory → 400', async () => {
   assert.equal(res.status, 400);
 });
 
+// ───────── /api/upload: where pasted images land ─────────
+/*
+ * The rule comes from a client setting, so the server has to be the thing that
+ * decides the final path — and it must always answer with a *relative* mdPath,
+ * because that is what gets written into the document and has to keep working
+ * when the file is opened by anything else.
+ */
+
+const dataUrl = `data:image/png;base64,${PNG.toString('base64')}`;
+
+async function upload(body) {
+  const res = await request('/api/upload', {
+    method: 'POST',
+    token,
+    body: { data: dataUrl, ...body },
+  });
+  assert.equal(res.status, 200, res.text);
+  return res.json;
+}
+
+test('/api/upload default rule: assets/ next to the document', async () => {
+  await fsp.mkdir(path.join(workspace, 'notes'), { recursive: true });
+  await fsp.writeFile(path.join(workspace, 'notes', 'a.md'), '# a\n', 'utf8');
+  const out = await upload({ docPath: 'notes/a.md', name: 'shot.png' });
+  assert.equal(out.path, 'notes/assets/shot.png');
+  assert.equal(out.mdPath, './assets/shot.png');
+  assert.deepEqual(await fsp.readFile(path.join(workspace, 'notes', 'assets', 'shot.png')), PNG);
+});
+
+test('/api/upload perDoc rule: a folder named after the document', async () => {
+  const out = await upload({ docPath: 'notes/a.md', name: 'per.png', dir: 'perDoc' });
+  assert.equal(out.path, 'notes/assets/a/per.png');
+  assert.equal(out.mdPath, './assets/a/per.png');
+});
+
+test('/api/upload root rule: one assets/ folder for the whole workspace', async () => {
+  const out = await upload({ docPath: 'notes/a.md', name: 'root.png', dir: 'root' });
+  assert.equal(out.path, 'assets/root.png');
+  // Still relative to the document, so the markdown stays portable
+  assert.equal(out.mdPath, '../assets/root.png');
+});
+
+test('/api/upload falls back to the default for an unknown rule', async () => {
+  // A stale client preference must not make pasting an image fail
+  const out = await upload({ docPath: 'notes/a.md', name: 'weird.png', dir: 'nonsense' });
+  assert.equal(out.path, 'notes/assets/weird.png');
+});
+
+test('/api/upload cannot be steered outside the workspace', async () => {
+  const res = await request('/api/upload', {
+    method: 'POST',
+    token,
+    body: { data: dataUrl, docPath: '../../evil.md', name: 'x.png' },
+  });
+  assert.equal(res.status, 403);
+});
+
 // ───────── tree / search ─────────
 
 test('/api/tree lists the workspace, folders first and dot-dirs hidden', async () => {

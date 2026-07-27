@@ -718,12 +718,31 @@ app.get('/api/raw', async (req, res) => {
 });
 
 /**
- * Upload image (base64) next to the document under assets/
- * body: { docPath, name?, data (dataURL or base64), mime? }
+ * Where a pasted image is written, relative to the workspace.
+ *   sibling (default) <docDir>/assets
+ *   perDoc            <docDir>/assets/<document name without extension>
+ *   root              <workspaceRoot>/assets
+ * An unknown rule falls back to `sibling` rather than erroring: a stale client
+ * preference must not make pasting an image fail.
+ */
+function assetsDirFor(docPath, rule) {
+  if (!docPath || rule === 'root') return 'assets';
+  const docAbs = resolveSafe(String(docPath));
+  const dir = path.dirname(docAbs);
+  if (rule === 'perDoc') {
+    const base = path.basename(docAbs).replace(/\.[^.]+$/, '') || 'doc';
+    return toRel(path.join(dir, 'assets', base));
+  }
+  return toRel(path.join(dir, 'assets'));
+}
+
+/**
+ * Upload image (base64) into the configured assets directory
+ * body: { docPath, name?, data (dataURL or base64), mime?, dir? }
  */
 app.post('/api/upload', async (req, res) => {
   try {
-    const { docPath, name, data, mime } = req.body || {};
+    const { docPath, name, data, mime, dir: dirRule } = req.body || {};
     if (!data) return res.status(400).json({ error: 'data required' });
 
     let base64 = data;
@@ -763,12 +782,7 @@ app.post('/api/upload', async (req, res) => {
         ? name.replace(/[^\w.\-()\u4e00-\u9fff]/g, '_')
         : `paste-${Date.now()}-${hash}${ext}`;
 
-    let assetsDirRel = 'assets';
-    if (docPath) {
-      const docAbs = resolveSafe(String(docPath));
-      const dir = path.dirname(docAbs);
-      assetsDirRel = toRel(path.join(dir, 'assets'));
-    }
+    const assetsDirRel = assetsDirFor(docPath, dirRule);
     const assetsAbs = resolveSafe(assetsDirRel);
     await fsp.mkdir(assetsAbs, { recursive: true });
     const fileAbs = path.join(assetsAbs, fileName);

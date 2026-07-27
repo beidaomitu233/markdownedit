@@ -94,8 +94,9 @@ function assert(cond, msg) {
  */
 async function resetUi() {
   await client.evaluate(`
-    for (const id of ['search-overlay', 'quickopen-overlay', 'folder-modal', 'prompt-modal',
-                      'draft-modal', 'guard-modal']) {
+    for (const id of ['search-overlay', 'quickopen-overlay', 'palette-overlay', 'folder-modal',
+                      'prompt-modal', 'draft-modal', 'guard-modal', 'confirm-modal',
+                      'settings-modal']) {
       const node = document.getElementById(id);
       if (node) node.hidden = true;
     }
@@ -637,6 +638,348 @@ async function checkLinks() {
   });
 }
 
+async function checkDialogsReplaceNative() {
+  await check('dialogs: closing a dirty tab asks in-app, and Esc keeps the file open', async () => {
+    await cdp.openFile(client, 'target.md');
+    // make it dirty with real keystrokes
+    const caret = await client.evaluate(`
+      const p = document.querySelector('pre.vditor-reset p');
+      const r = p.getBoundingClientRect();
+      return { x: r.left + 6, y: r.top + r.height / 2 };
+    `);
+    await client.mouse(caret.x, caret.y);
+    await client.type('XY');
+    await client.waitFor(`!!document.querySelector('.pane .tab.dirty') || null`, 5000);
+
+    // Ctrl+W must not close it silently, and must not use a native dialog
+    // (a native confirm would block this evaluate call from ever returning)
+    await client.key('w', { modifiers: 2, code: 'KeyW', keyCode: 87 });
+    const dialog = await client.waitFor(
+      `(() => {
+        const modal = document.getElementById('confirm-modal');
+        if (!modal || modal.hidden) return null;
+        return {
+          title: document.getElementById('confirm-title').textContent,
+          ok: document.getElementById('confirm-ok').textContent,
+          cancel: document.getElementById('confirm-cancel').textContent,
+          danger: document.getElementById('confirm-ok').classList.contains('danger'),
+          focusIsCancel: document.activeElement === document.getElementById('confirm-cancel'),
+        };
+      })()`,
+      5000
+    );
+    assert(dialog.danger, 'the discard button should be marked as destructive');
+    assert(dialog.focusIsCancel, 'Enter must not be able to discard unsaved work');
+
+    await client.key('Escape', { code: 'Escape', keyCode: 27 });
+    const kept = await client.waitFor(
+      `(() => {
+        const modal = document.getElementById('confirm-modal');
+        if (!modal.hidden) return null;
+        return document.querySelector('.pane .tab.dirty') ? 'kept' : null;
+      })()`,
+      5000
+    );
+    return `${dialog.title} / ${dialog.ok} · Esc → ${kept}`;
+  });
+
+  await check('dialogs: the discard button really closes the tab', async () => {
+    const before = await client.evaluate(`return document.querySelectorAll('.pane .tab').length;`);
+    await client.key('w', { modifiers: 2, code: 'KeyW', keyCode: 87 });
+    await client.waitFor(`!document.getElementById('confirm-modal').hidden || null`, 5000);
+    await client.clickSelector('#confirm-ok');
+    // String, not the count: waitFor treats a falsy value as "not yet", and
+    // closing the last tab legitimately leaves zero.
+    const after = await client.waitFor(
+      `(() => {
+        const n = document.querySelectorAll('.pane .tab').length;
+        return n === ${before - 1} ? 'now ' + n : null;
+      })()`,
+      5000
+    );
+    return `${before} tabs → ${after}`;
+  });
+}
+
+async function checkSettingsDialog() {
+  await check('settings: typography changes apply without rebuilding the editor', async () => {
+    await cdp.openFile(client, 'long.md');
+    await trapVditor();
+    const before = await client.evaluate(`
+      const surface = document.querySelector('pre.vditor-reset');
+      surface.dataset.setMark = 'm' + Date.now();
+      const cs = getComputedStyle(surface);
+      return {
+        mark: surface.dataset.setMark,
+        size: cs.fontSize,
+        lineHeight: cs.lineHeight,
+        family: cs.fontFamily,
+        undo: window.__undoInfo(),
+      };
+    `);
+    await client.clickSelector('#btn-settings');
+    await client.waitFor(`!document.getElementById('settings-modal').hidden || null`, 5000);
+    const after = await client.evaluate(`
+      const fire = (id, value) => {
+        const node = document.getElementById(id);
+        node.value = value;
+        node.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      fire('set-font-size', '21');
+      fire('set-line-height', '2.2');
+      fire('set-font', 'mono');
+      await new Promise((r) => setTimeout(r, 200));
+      const surface = document.querySelector('pre.vditor-reset');
+      const cs = getComputedStyle(surface);
+      return {
+        mark: surface.dataset.setMark || null,
+        size: cs.fontSize,
+        lineHeight: cs.lineHeight,
+        family: cs.fontFamily,
+        undo: window.__undoInfo(),
+      };
+    `);
+    assert(after.size === '21px', `font size did not apply: ${after.size}`);
+    assert(
+      parseFloat(after.lineHeight) > parseFloat(before.lineHeight),
+      `line height did not apply: ${before.lineHeight} → ${after.lineHeight}`
+    );
+    assert(after.family !== before.family, `font family did not change: ${after.family}`);
+    assert(after.mark === before.mark, 'the editor was rebuilt to change typography');
+    assert(
+      after.undo.stack === before.undo.stack,
+      `undo stack disturbed: ${JSON.stringify(before.undo)} → ${JSON.stringify(after.undo)}`
+    );
+    return `${before.size}/${before.lineHeight} → ${after.size}/${after.lineHeight}, same editor`;
+  });
+
+  await check('settings: survives a reload (written to prefs, not page storage)', async () => {
+    // A reload gives the same origin, so this proves the write happened; the
+    // cross-launch case is what P0-11 covers.
+    await client.evaluate(`
+      document.getElementById('settings-modal').hidden = true;
+      return true;
+    `);
+    await client.send('Page.reload', { ignoreCache: false });
+    await client.waitFor('!!document.querySelector("#btn-settings")', 15000);
+    await cdp.sleep(1200);
+    const restored = await client.evaluate(`
+      const style = document.documentElement.style;
+      return {
+        size: style.getPropertyValue('--editor-font-size').trim(),
+        lineHeight: style.getPropertyValue('--editor-line-height').trim(),
+      };
+    `);
+    assert(restored.size.startsWith('21'), `font size not restored: "${restored.size}"`);
+    assert(restored.lineHeight === '2.2', `line height not restored: "${restored.lineHeight}"`);
+    // put the defaults back for the checks that follow
+    await client.evaluate(`
+      const fire = (id, value) => {
+        const node = document.getElementById(id);
+        node.value = value;
+        node.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      fire('set-font-size', '17');
+      fire('set-line-height', '1.8');
+      fire('set-font', 'default');
+      return true;
+    `);
+    return `--editor-font-size ${restored.size}, --editor-line-height ${restored.lineHeight}`;
+  });
+
+  await check('zoom: Ctrl+= / Ctrl+0 scale the content', async () => {
+    await cdp.openFile(client, 'long.md');
+    const base = await client.evaluate(
+      `return getComputedStyle(document.querySelector('pre.vditor-reset')).fontSize;`
+    );
+    await client.key('=', { code: 'Equal', keyCode: 187, modifiers: 2 });
+    const bigger = await client.waitFor(
+      `(() => {
+        const s = getComputedStyle(document.querySelector('pre.vditor-reset')).fontSize;
+        return parseFloat(s) > ${parseFloat(base)} ? s : null;
+      })()`,
+      4000
+    );
+    await client.key('0', { code: 'Digit0', keyCode: 48, modifiers: 2 });
+    const reset = await client.waitFor(
+      `(() => {
+        const s = getComputedStyle(document.querySelector('pre.vditor-reset')).fontSize;
+        return parseFloat(s) === ${parseFloat(base)} ? s : null;
+      })()`,
+      4000
+    );
+    return `${base} → ${bigger} → ${reset}`;
+  });
+}
+
+async function checkPalette() {
+  await check('palette: Ctrl+Shift+P filters and runs a command', async () => {
+    await client.key('P', { code: 'KeyP', keyCode: 80, modifiers: 10 }); // ctrl+shift
+    const opened = await client.waitFor(
+      `(() => {
+        const ov = document.getElementById('palette-overlay');
+        if (!ov || ov.hidden) return null;
+        return document.querySelectorAll('#palette-list .quickopen-item').length;
+      })()`,
+      5000
+    );
+    assert(opened > 10, `expected a full command list, got ${opened}`);
+    await client.evaluate(`
+      const input = document.getElementById('palette-input');
+      input.value = '设置';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    `);
+    const filtered = await client.waitFor(
+      `(() => {
+        const rows = [...document.querySelectorAll('#palette-list .quickopen-item')];
+        return rows.length && rows.length < ${opened} ? rows[0].textContent : null;
+      })()`,
+      4000
+    );
+    await client.key('Enter', { code: 'Enter', keyCode: 13 });
+    const ran = await client.waitFor(
+      `(() => {
+        const settings = document.getElementById('settings-modal');
+        const palette = document.getElementById('palette-overlay');
+        return palette.hidden && !settings.hidden ? 'settings opened' : null;
+      })()`,
+      5000
+    );
+    return `${opened} commands, top match "${filtered}", Enter → ${ran}`;
+  });
+}
+
+async function checkCopyRich() {
+  await check('copy: rich text lands on the clipboard with inline styles', async () => {
+    await cdp.openFile(client, 'table.md');
+    // Go through the palette the way a user would: open it with the shortcut so
+    // the input really has focus, otherwise Enter never reaches it.
+    await client.key('P', { code: 'KeyP', keyCode: 80, modifiers: 10 });
+    await client.waitFor(`!document.getElementById('palette-overlay').hidden || null`, 5000);
+    await client.evaluate(`
+      const input = document.getElementById('palette-input');
+      input.value = '复制为富文本';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    `);
+    await client.waitFor(
+      `document.querySelectorAll('#palette-list .quickopen-item').length === 1 || null`,
+      4000
+    );
+    await client.key('Enter', { code: 'Enter', keyCode: 13 });
+    try {
+      await client.waitFor(
+        `[...document.querySelectorAll('.toast')].some((t) => t.textContent.includes('已复制')) || null`,
+        15000
+      );
+    } catch {
+      const toasts = await client.evaluate(
+        `return [...document.querySelectorAll('.toast')].map((t) => t.textContent);`
+      );
+      throw new Error(`no success toast; toasts were: ${JSON.stringify(toasts)}`);
+    }
+    // Read it back through a real paste into a contenteditable: that is the
+    // only way to see what another application would actually receive.
+    const pasted = await client.evaluate(`
+      const box = document.createElement('div');
+      box.contentEditable = 'true';
+      box.id = 'ui-check-paste';
+      box.style.cssText = 'position:fixed;left:-9999px;top:0;width:400px';
+      document.body.appendChild(box);
+      box.focus();
+      return true;
+    `);
+    assert(pasted, 'could not mount the paste target');
+    await client.key('v', { modifiers: 2, code: 'KeyV', keyCode: 86 });
+    const html = await client.waitFor(
+      `(() => {
+        const box = document.getElementById('ui-check-paste');
+        return box && box.innerHTML.length > 40 ? box.innerHTML : null;
+      })()`,
+      6000
+    );
+    await client.evaluate(`document.getElementById('ui-check-paste').remove(); return true;`);
+    assert(/<table/i.test(html), 'the table did not survive the copy');
+    assert(/border-collapse/i.test(html), 'table styles were not inlined');
+    assert(!/class="/i.test(html) || /style="/i.test(html), 'styles must travel inline');
+    return `${html.length} chars of styled HTML on the clipboard`;
+  });
+}
+
+/**
+ * Window geometry across a restart. Needs its own app lifecycle — two launches
+ * sharing one user-data dir — so it runs after the shared instance is gone.
+ */
+async function checkWindowBounds() {
+  const only = process.argv.slice(2);
+  if (only.length && !only.includes('window')) return;
+  const dataDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'md-bounds-'));
+  let first = null;
+  let second = null;
+  try {
+    first = await cdp.launchApp({ userDataDir: dataDir });
+    let c = await cdp.connect();
+    await c.waitFor('!!document.getElementById("btn-settings")', 20000);
+    const before = await c.evaluate(
+      `return { w: window.outerWidth, h: window.outerHeight, x: window.screenX, y: window.screenY };`
+    );
+    // Electron does not implement the CDP Browser domain, so the window is
+    // resized through the app's own titlebar control instead.
+    await c.clickSelector('#win-max');
+    await c.waitFor('window.outerWidth > ' + (before.w + 40), 6000);
+    await cdp.sleep(1400); // outlast the 400ms save debounce
+    c.close();
+    first.child.kill();
+    await cdp.sleep(1800);
+
+    const saved = JSON.parse(await fsp.readFile(path.join(dataDir, 'window.json'), 'utf8'));
+    assert(saved.maximized === true, `window.json did not record the maximized state`);
+    assert(
+      saved.bounds && Math.abs(saved.bounds.width - before.w) <= 24,
+      `window.json should keep the pre-maximize size (${before.w}), got ${JSON.stringify(saved.bounds)}`
+    );
+
+    second = await cdp.launchApp({ userDataDir: dataDir });
+    c = await cdp.connect();
+    await c.waitFor('!!document.getElementById("btn-settings")', 20000);
+    await cdp.sleep(600);
+    const restored = await c.evaluate(`
+      const maximized = await window.desktop.isMaximized();
+      return { maximized, w: window.outerWidth };
+    `);
+    assert(restored.maximized, 'the window did not come back maximized');
+    // Un-maximizing has to land on the remembered normal size, which is what
+    // getNormalBounds() was stored for.
+    await c.clickSelector('#win-max');
+    const normal = await c.waitFor(
+      `(() => {
+        const w = window.outerWidth;
+        return Math.abs(w - ${saved.bounds.width}) <= 24 ? 'w=' + w : null;
+      })()`,
+      6000
+    );
+    c.close();
+    record(
+      'window: size and maximized state are restored on the next launch',
+      true,
+      `saved ${saved.bounds.width}x${saved.bounds.height} maximized=${saved.maximized} · relaunched maximized, un-maximized to ${normal}`
+    );
+  } catch (e) {
+    record('window: size and maximized state are restored on the next launch', false, e.message);
+  } finally {
+    for (const app of [first, second]) {
+      try {
+        if (app) app.child.kill();
+      } catch {
+        /* already gone */
+      }
+    }
+    await cdp.sleep(300);
+    await fsp.rm(dataDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 // ───────── runner ─────────
 
 async function main() {
@@ -657,6 +1000,10 @@ async function main() {
       checkThemeKeepsEditor,
       checkTablePopover,
       checkLinks,
+      checkDialogsReplaceNative,
+      checkSettingsDialog,
+      checkPalette,
+      checkCopyRich,
     ]) {
       await group();
       // A failed check must not poison the next group with a leftover modal
@@ -678,6 +1025,8 @@ async function main() {
     await fsp.rm(workspace, { recursive: true, force: true }).catch(() => {});
     await fsp.rm(app.dataDir, { recursive: true, force: true }).catch(() => {});
   }
+
+  await checkWindowBounds();
 
   const failed = results.filter((r) => !r.ok);
   console.log(`\n${results.length - failed.length}/${results.length} checks passed`);

@@ -56,6 +56,12 @@ function createMenu() {
           ],
         },
         { type: 'separator' },
+        {
+          label: '设置…',
+          accelerator: 'CmdOrCtrl+,',
+          click: () => mainWindow?.webContents.send('desktop:command', 'settings'),
+        },
+        { type: 'separator' },
         { label: '退出', role: 'quit' },
       ],
     },
@@ -69,6 +75,16 @@ function createMenu() {
         { role: 'copy', label: '复制' },
         { role: 'paste', label: '粘贴' },
         { role: 'selectAll', label: '全选' },
+        { type: 'separator' },
+        {
+          label: '复制为富文本',
+          accelerator: 'CmdOrCtrl+Shift+C',
+          click: () => mainWindow?.webContents.send('desktop:command', 'copy-rich'),
+        },
+        {
+          label: '复制为公众号格式',
+          click: () => mainWindow?.webContents.send('desktop:command', 'copy-wechat'),
+        },
         { type: 'separator' },
         {
           label: '查找…',
@@ -101,6 +117,27 @@ function createMenu() {
           label: '搜索…',
           accelerator: 'CmdOrCtrl+Shift+F',
           click: () => mainWindow?.webContents.send('desktop:command', 'toggle-search'),
+        },
+        {
+          label: '命令面板…',
+          accelerator: 'CmdOrCtrl+Shift+P',
+          click: () => mainWindow?.webContents.send('desktop:command', 'palette'),
+        },
+        { type: 'separator' },
+        {
+          label: '放大正文',
+          accelerator: 'CmdOrCtrl+=',
+          click: () => mainWindow?.webContents.send('desktop:command', 'zoom-in'),
+        },
+        {
+          label: '缩小正文',
+          accelerator: 'CmdOrCtrl+-',
+          click: () => mainWindow?.webContents.send('desktop:command', 'zoom-out'),
+        },
+        {
+          label: '恢复默认字号',
+          accelerator: 'CmdOrCtrl+0',
+          click: () => mainWindow?.webContents.send('desktop:command', 'zoom-reset'),
         },
         { type: 'separator' },
         // No editor-mode entries: the app is WYSIWYG-only by design (see the
@@ -152,12 +189,71 @@ async function pickFolder() {
   return result.filePaths[0];
 }
 
+/**
+ * Window geometry, kept next to the other preferences.
+ *
+ * Restoring blind is not safe: a window remembered on a second monitor that is
+ * no longer attached would open off-screen with no way to reach it, so the saved
+ * rectangle is only used when it still intersects a display that exists.
+ */
+const BOUNDS_FILE = () => path.join(app.getPath('userData'), 'window.json');
+
+async function readWindowState() {
+  try {
+    const state = JSON.parse(await fsp.readFile(BOUNDS_FILE(), 'utf8'));
+    const b = state && state.bounds;
+    if (!b || !Number.isFinite(b.width) || !Number.isFinite(b.height)) return null;
+    if (b.width < 400 || b.height < 300) return null;
+    if (Number.isFinite(b.x) && Number.isFinite(b.y)) {
+      const { screen } = require('electron');
+      const visible = screen.getAllDisplays().some((d) => {
+        const w = d.workArea;
+        return (
+          b.x + b.width > w.x + 40 &&
+          b.x < w.x + w.width - 40 &&
+          b.y + b.height > w.y + 20 &&
+          b.y < w.y + w.height - 20
+        );
+      });
+      if (!visible) return { bounds: { width: b.width, height: b.height }, maximized: !!state.maximized };
+    }
+    return { bounds: b, maximized: !!state.maximized };
+  } catch {
+    return null;
+  }
+}
+
+let boundsTimer = null;
+
+function scheduleBoundsSave() {
+  clearTimeout(boundsTimer);
+  boundsTimer = setTimeout(saveWindowState, 400);
+}
+
+async function saveWindowState() {
+  clearTimeout(boundsTimer);
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    const maximized = mainWindow.isMaximized();
+    // getNormalBounds is the pre-maximize rectangle, which is what un-maximizing
+    // has to restore — getBounds() while maximized returns the whole screen.
+    const bounds = maximized ? mainWindow.getNormalBounds() : mainWindow.getBounds();
+    await fsp.mkdir(path.dirname(BOUNDS_FILE()), { recursive: true });
+    await writeFileAtomic(BOUNDS_FILE(), JSON.stringify({ bounds, maximized }));
+  } catch {
+    /* geometry is a convenience — never let it break anything */
+  }
+}
+
 async function createWindow() {
   serverInfo = await startServer({ port: 0, host: '127.0.0.1' });
+
+  const saved = await readWindowState();
 
   mainWindow = new BrowserWindow({
     width: 1360,
     height: 860,
+    ...(saved ? saved.bounds : {}),
     minWidth: 900,
     minHeight: 560,
     show: false,
@@ -176,8 +272,12 @@ async function createWindow() {
   });
 
   mainWindow.once('ready-to-show', () => {
+    if (saved && saved.maximized) mainWindow?.maximize();
     mainWindow?.show();
   });
+
+  mainWindow.on('resize', scheduleBoundsSave);
+  mainWindow.on('move', scheduleBoundsSave);
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/i.test(url)) shell.openExternal(url);
@@ -213,9 +313,11 @@ async function createWindow() {
   // Sync maximize icon state
   mainWindow.on('maximize', () => {
     mainWindow?.webContents.send('desktop:maximize-changed', true);
+    scheduleBoundsSave();
   });
   mainWindow.on('unmaximize', () => {
     mainWindow?.webContents.send('desktop:maximize-changed', false);
+    scheduleBoundsSave();
   });
 
   await mainWindow.loadURL(`${serverInfo.url}/?token=${serverInfo.token}`);
@@ -235,7 +337,8 @@ function forceQuitApp() {
   if (isQuitting) return;
   isQuitting = true;
   Promise.race([
-    stopServer().catch(() => {}),
+    // The debounce may still be pending when the user hits close
+    Promise.all([stopServer().catch(() => {}), saveWindowState().catch(() => {})]),
     new Promise((r) => setTimeout(r, 500)),
   ]).finally(() => {
     try {

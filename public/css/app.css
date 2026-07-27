@@ -78,27 +78,64 @@ button {
   position: relative;
 }
 
-/* Settings popover */
-.settings-pop {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 8px;
-  z-index: 60;
-  min-width: 180px;
-  padding: 12px;
-  border-radius: 10px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-soft);
-  box-shadow: var(--shadow);
-  -webkit-app-region: no-drag;
+/* ─── Settings dialog ─── */
+.settings-card {
+  width: min(460px, 92vw);
+  max-height: 82vh;
+  padding: 14px 16px 8px;
 }
-.settings-pop[hidden] { display: none !important; }
-.settings-label {
-  font-size: 12px;
-  color: var(--fg-muted);
-  margin-bottom: 8px;
+.settings-body {
+  overflow: auto;
+  padding: 0 2px 14px;
+  margin-right: -6px;
+  padding-right: 8px;
+}
+.settings-group-title {
+  margin: 16px 0 8px;
+  font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--fg-muted);
+}
+.settings-group-title:first-child { margin-top: 0; }
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 34px;
+  padding: 2px 0;
+  font-size: 13px;
+  color: var(--fg-secondary);
+}
+.settings-row label,
+.settings-row-label { flex: 0 0 auto; }
+.settings-row select {
+  flex: 0 1 auto;
+  min-width: 150px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-soft);
+  background: var(--bg-input);
+  color: var(--fg);
+  font-size: 12.5px;
+  outline: none;
+}
+.settings-row select:focus { border-color: var(--border-focus); }
+.settings-hint {
+  margin: 2px 0 4px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--fg-muted);
+}
+.settings-hint code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
 }
 .settings-width-group {
   display: flex;
@@ -783,9 +820,10 @@ body:not(.is-electron) .win-controls { display: none !important; }
   margin: 0 auto !important;
   padding: 36px 8px 120px !important;
   box-sizing: border-box !important;
-  font-family: var(--font-editor) !important;
-  font-size: 17px !important;
-  line-height: 1.8 !important;
+  /* Typography comes from the settings dialog; the fallbacks are the defaults */
+  font-family: var(--editor-font, var(--font-editor)) !important;
+  font-size: var(--editor-font-size, 17px) !important;
+  line-height: var(--editor-line-height, 1.8) !important;
   color: var(--fg) !important;
   background: transparent !important;
   box-shadow: none !important;
@@ -1566,20 +1604,16 @@ body:not(.is-electron) .win-controls { display: none !important; }
   background-color: color-mix(in srgb, var(--dirty) 55%, transparent);
 }
 
-/* ───────── Settings: autosave row ───────── */
-.settings-autosave,
+/* ───────── Settings: checkbox rows ───────── */
 .settings-check {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 2px 4px;
-  font-size: 12px;
+  min-height: 30px;
+  padding: 2px 0;
+  font-size: 13px;
   color: var(--fg-secondary);
   cursor: pointer;
-}
-/* Breathing room between the popup's sections (width / autosave / session) */
-.settings-pop .settings-label:not(:first-child) {
-  margin-top: 14px;
 }
 
 /* ───────── Blocking notice (missing/stale API token) ───────── */

@@ -8,6 +8,10 @@
 
 优先级说明：**P0** 数据安全/损坏级，必须先修 · **P1** 主流编辑器高频标配 · **P2** 展示力与导出 · **P3** 性能与打磨。
 
+> **2026-07 复查提醒**：本清单里曾有三条被勾选但实际只做了一半（全局搜索跳转与选项、大纲滚动跟随、
+> 标签中键关闭——服务端、样式、HTML 都在，唯独 `app.js` 没接线）。此后新增的勾选项都必须有
+> `npm test` 或 `npm run check:ui` 里的对应检查，条目本身也写清"实测到了什么"。
+
 ---
 
 ## P0 — 必须先修（数据安全 / 数据损坏 / 可用性底线）
@@ -79,31 +83,62 @@
 - [x] KaTeX 数学公式（行内 + 块级，离线打包）
 - [x] Mermaid 图表（当前 `codeBlockPreview:false` 完全不渲染；相关库一并本地化）
 - [x] 导出 PDF（Electron `printToPDF`）、单文件 HTML（内联样式）、打印
-- [ ] 复制为富文本 / 公众号格式（中文写作高频）
+- [x] **复制为富文本 / 公众号格式**（编辑 菜单 + 命令面板；富文本 Ctrl+Shift+C）。
+  两个目标要的是同一件事：样式必须挂在元素自己身上——Word / Outlook 丢掉 `<style>`，
+  公众号编辑器连 class 一起剥掉，所以样式表无论内联到 head 还是外链都活不下来。
+  做法是把渲染结果复制一份、按标签逐个写 `style`（KaTeX / SVG / mermaid 内部一律不碰，
+  它们靠自己的行内样式定位每个字符），再用 `ClipboardItem` 同时写 `text/html` 与 `text/plain`。
+  公众号版另有一套值：手机上的字号行高、中文 `letter-spacing`、块级图片居中。
+  本地图片以 data: URI 随剪贴板走，Word / 飞书能吃，公众号通常不能——**这一点在 toast 里直接说明**，
+  而不是让作者发文后才发现。真实应用实测：把复制结果用真实 Ctrl+V 粘进一个 contenteditable 再读回 HTML，
+  表格结构与 `border-collapse` 等行内样式都在。
 - [x] 导出 Word（`docx` 包直接写 OOXML，不依赖 pandoc / Office）
-- [ ] 设置面板升级：字体/字号/行高/主题/自动保存间隔/图片保存目录规则（现在只有内容宽度小弹窗）
-- [ ] Toast 通知体系替换全部 alert/confirm（无边框窗口下系统弹窗突兀）
+- [x] **设置面板升级**：原先是 180px 小弹窗（只有内容宽度 + 三个后来硬塞进去的复选框），
+  排版和图片位置根本没有入口。现在是分组对话框（⚙ / Ctrl+, / 命令面板）：
+  主题、正文字体、字号、行高、内容宽度、自动保存及其间隔、保存保护、会话恢复、粘贴图片的落盘位置。
+  每个控件即时写入 `prefs.json`，没有"确定"按钮可以忘记按。
+  排版走 CSS 自定义属性（`--editor-font` / `--editor-font-size` / `--editor-line-height`），
+  因此改字号不会重建编辑器——实测改完 undo 栈长度不变、编辑器 DOM 节点不变。
+  图片位置三种规则（文档同级 assets/ ／ assets/&lt;文档名&gt;/ ／ 工作区根 assets/）由服务端决定最终路径，
+  并且始终回写**相对路径**；面板里直接写出"编辑某文档时下一张图会落到哪"。服务端 5 项单测覆盖，
+  含越界路径必须 403。
+- [x] **Toast 通知体系替换全部 alert/confirm**：12 处 `alert` 全部改 toast，5 处 `confirm` 改应用内确认框
+  （`askConfirm`，队列化、Esc/点击遮罩=取消、按钮文案由调用方给出、危险操作红色且默认焦点在"取消"上，
+  这样回车键不可能确认一次删除）。原生 `confirm` 不只是丑：它在弹出期间冻结整个渲染进程——
+  P0-12 里编辑器空白的根因就是它。真实应用实测：脏文件按 Ctrl+W 弹应用内对话框（不是系统框，
+  否则驱动脚本的 evaluate 会一直卡住不返回）、Esc 保留文件、点"丢弃并关闭"才真的关掉标签。
 
 ## P3 — 性能与打磨
 
-- [ ] 每敲一字全量重建文件树（`onVditorInput → renderTree()`，折叠子树也全渲染），改增量更新 + 展开目录懒渲染
+- [x] **每敲一字全量重建文件树** → 改增量：`refreshTreeMarkers()` 只切 `.active` / `.dirty` 两个类。
+  之前 `markDocChanged → renderTree()`（以及每次点进分栏）会为了挪一个 CSS 类重建每一行、
+  连折叠起来的子树也一起重建。9 个纯标记调用点已换掉；真正改变结构的地方（展开目录、刷新、
+  打开文件时展开父级）仍走 `renderTree()`。展开目录懒渲染未做。
 - [ ] 大文件保护：超阈值降级源码/纯文本模式，避免 WYSIWYG 冻死
 - [x] 搜索/文件树遵循 `.gitignore`
-- [ ] 窗口大小/位置记忆
-- [ ] Ctrl+= / Ctrl+- 内容缩放
+- [x] **窗口大小/位置记忆**（`userData/window.json`）。不盲目还原：只有当保存的矩形仍与某个现存显示器
+  相交时才用它，否则只沿用尺寸——记在已拔掉的第二块屏上的窗口会开到屏幕外且无法拽回。
+  最大化状态单独记，存的是 `getNormalBounds()`（最大化时 `getBounds()` 返回整块屏幕，
+  取消最大化就没得可还原）。真实应用实测：最大化 → 杀进程 → window.json 里 `maximized:true` 且
+  尺寸是最大化前的 → 重启仍最大化 → 取消最大化回到记住的尺寸。
+- [x] **Ctrl+= / Ctrl+- / Ctrl+0 内容缩放**（8 档，与设置里的基准字号相乘）。按 `event.code` 判键：
+  Shift 和非美式键盘布局会改写 `event.key`，物理键不会。
 - [ ] 应用图标（现在是 Electron 默认图标）
 - [ ] GBK 等编码检测（中文 Windows 旧 txt 乱码）
-- [ ] 命令面板 Ctrl+Shift+P
+- [x] **命令面板 Ctrl+Shift+P**：24 条命令，模糊匹配（复用 Ctrl+P 的打分函数），
+  每条命令的 `run` 直接调用菜单项调用的同一个函数，不存在第二份实现会走偏。
 - [ ] 本地历史版本快照（类 Obsidian File Recovery）
 
 ## 工程化
 
 - [x] README
-- [x] 测试骨架：`npm test`（node:test，64 项：server API 鉴权/冲突、大纲解析、写盘守卫、CSP 静态检查）
+- [x] 测试骨架：`npm test`（node:test，69 项：server API 鉴权/冲突/图片落盘规则、大纲解析、写盘守卫、CSP 静态检查）
 - [x] **真实应用端到端检查：`npm run check:ui`**（`scripts/cdp.js` + `scripts/ui-check.js`）。
-  这一批的功能全是渲染进程里的行为——弹出层有没有出现、切主题会不会丢 undo、点搜索结果有没有滚到位——
-  单测看不见，只能驱动真的 Electron 应用。CDP 通道用 `--user-data-dir` 指向临时目录，
-  因此检查永远不会碰到开发者自己的 prefs.json / 崩溃草稿。当前 17 项。
+  这一批的功能全是渲染进程里的行为——弹出层有没有出现、切主题会不会丢 undo、点搜索结果有没有滚到位、
+  剪贴板里到底是什么——单测看不见，只能驱动真的 Electron 应用。CDP 通道用 `--user-data-dir` 指向临时目录，
+  因此检查永远不会碰到开发者自己的 prefs.json / 崩溃草稿。当前 25 项（含一项需要两次启动的窗口几何检查）。
+  值得记下的两个坑：Electron **不实现** CDP 的 `Browser` 域（改不了窗口尺寸，只能点应用自己的按钮）；
+  vditor 在文档挂载后 800ms 才记下初始 undo 快照，在这个窗口里打字会让第一步编辑并进基线（上游行为）。
 - [x] eslint + prettier（`npm run lint` / `npm run format`）；GitHub Actions 待办。
   顺手把 `npm run lint` 从 2153 个错误降到 0：`.claude/worktrees/**`（仓库内的 git worktree 副本）加进 ignores、
   `scripts/**` 补上 Node globals、`scanText` 的 `var`（要被 stringify 后丢进 vm，故意如此）就地标注。
@@ -126,4 +161,5 @@
 | v1.3 | 高频编辑 | 查找替换、快捷键体系+工具条、表格 UX、Ctrl+P、搜索跳行、大纲修复、undo/滚动保持 |
 | v1.4 | 展示与导出 | KaTeX、Mermaid、PDF/HTML 导出、公众号复制、设置面板、Toast |
 | v1.5 | 体验收尾 | 会话恢复、文件关联、历史版本、命令面板、性能优化 |
+| — | 剩余未完成 | 文件关联双击打开、树内拖拽/复制路径/最近文件夹、大文件保护、应用图标、GBK 检测、本地历史快照、app.js 拆模块、electron-log、electron-updater、CI |
 | v2.0 | 工程与内核 | 测试/CI/拆模块，评估编辑内核升级 |

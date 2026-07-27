@@ -14,6 +14,15 @@
     theme: 'dark',
     // Content width as % of editor pane: 60 | 65 | 70
     contentWidth: 60,
+    // Typography (settings dialog) — applied as CSS custom properties
+    editorFont: 'default',
+    fontSize: 17,
+    lineHeight: '1.8',
+    // Ctrl+= / Ctrl+- multiplier applied on top of fontSize
+    zoom: 1,
+    // Where a pasted image lands: sibling | perDoc | root
+    imageDir: 'sibling',
+    autosaveDelay: 1500,
     // File explorer hideable; outline: hover-reveal, pin to keep
     sidebarCollapsed: false,
     outlinePinned: false,
@@ -77,6 +86,13 @@
     guardCause: $('#guard-cause'),
     guardBefore: $('#guard-before'),
     guardAfter: $('#guard-after'),
+    confirmModal: $('#confirm-modal'),
+    confirmLead: $('#confirm-lead'),
+    confirmDetail: $('#confirm-detail'),
+    settingsModal: $('#settings-modal'),
+    paletteOverlay: $('#palette-overlay'),
+    paletteInput: $('#palette-input'),
+    paletteList: $('#palette-list'),
     btnSave: $('#btn-save'),
     btnNewFile: $('#btn-new-file'),
     btnNewFolder: $('#btn-new-folder'),
@@ -467,7 +483,7 @@
     const active = getActiveDoc();
     el.btnSave.disabled = !active || !isDirty(active);
     renderAllTabs();
-    renderTree();
+    refreshTreeMarkers();
     updateStatus();
     updateOutline();
     showToast(`已恢复「${doc.name}」的草稿，按 Ctrl+S 写入文件`, 'success', 5000);
@@ -734,6 +750,73 @@
     return next;
   }
 
+  // ───────── Confirmation dialog ─────────
+  let confirmQueue = Promise.resolve();
+
+  /**
+   * In-app replacement for window.confirm(). Resolves true only when the user
+   * picks the confirm button; Esc, the backdrop and cancel all mean "no", so the
+   * answer that cannot lose anything is also the easiest one to give.
+   *
+   * A native confirm() is not an option here: it blocks the whole renderer for
+   * as long as it is up (that is what froze the editor during crash-draft
+   * recovery, see askDraftRecovery) and it draws OS chrome in a frameless
+   * window. Queued, because one bulk operation can ask several times.
+   */
+  function askConfirm({
+    title = '确认',
+    lead = '',
+    detail = '',
+    confirmLabel = '确定',
+    cancelLabel = '取消',
+    danger = false,
+  } = {}) {
+    const run = () =>
+      new Promise((resolve) => {
+        const modal = el.confirmModal;
+        const okBtn = $('#confirm-ok');
+        const cancelBtn = $('#confirm-cancel');
+        if (!modal || !okBtn || !cancelBtn) return resolve(false);
+        $('#confirm-title').textContent = title;
+        el.confirmLead.textContent = lead;
+        el.confirmDetail.textContent = detail;
+        el.confirmDetail.hidden = !detail;
+        okBtn.textContent = confirmLabel;
+        okBtn.classList.toggle('danger', !!danger);
+        cancelBtn.textContent = cancelLabel;
+        modal.hidden = false;
+        // Focus the safe option: Enter must not be able to confirm a delete
+        (danger ? cancelBtn : okBtn).focus();
+
+        const cleanup = (answer) => {
+          modal.hidden = true;
+          okBtn.removeEventListener('click', onOk);
+          cancelBtn.removeEventListener('click', onCancel);
+          modal.removeEventListener('mousedown', onBackdrop);
+          document.removeEventListener('keydown', onKey, true);
+          resolve(answer);
+        };
+        const onOk = () => cleanup(true);
+        const onCancel = () => cleanup(false);
+        const onBackdrop = (e) => {
+          if (e.target === modal) cleanup(false);
+        };
+        const onKey = (e) => {
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            cleanup(false);
+          }
+        };
+        okBtn.addEventListener('click', onOk);
+        cancelBtn.addEventListener('click', onCancel);
+        modal.addEventListener('mousedown', onBackdrop);
+        document.addEventListener('keydown', onKey, true);
+      });
+    const next = confirmQueue.then(run, run);
+    confirmQueue = next.catch(() => false);
+    return next;
+  }
+
   function escapeHtml(s) {
     return String(s)
       .replace(/&/g, '&amp;')
@@ -772,7 +855,7 @@
     return state.docs.get(pane.activePath) || null;
   }
 
-  // ───────── Theme / mode ─────────
+  // ───────── Appearance ─────────
   function applyContentWidth(pct) {
     const w = [60, 65, 70].includes(Number(pct)) ? Number(pct) : 60;
     state.contentWidth = w;
@@ -781,6 +864,72 @@
     $$('.settings-width-btn').forEach((b) => {
       b.classList.toggle('active', Number(b.dataset.width) === w);
     });
+  }
+
+  /*
+   * Typography is applied as CSS custom properties that the document stylesheet
+   * reads. That is deliberate: changing the font or size never touches the
+   * editor instance, so it cannot cost the undo stack, the caret or the scroll
+   * position the way a remount would.
+   */
+  const EDITOR_FONTS = {
+    default: 'var(--font-editor)',
+    serif: '"Songti SC", "SimSun", Georgia, "Times New Roman", serif',
+    sans: '"Segoe UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif',
+    mono: 'var(--font-mono)',
+  };
+  const FONT_SIZES = [15, 16, 17, 18, 19, 21];
+  const LINE_HEIGHTS = ['1.5', '1.8', '2', '2.2'];
+  const AUTOSAVE_DELAYS = [1500, 3000, 5000, 10000];
+  const IMAGE_DIRS = ['sibling', 'perDoc', 'root'];
+  // Ctrl+= / Ctrl+- steps through these; the settings dialog sets the base size
+  const ZOOM_STEPS = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8];
+
+  function applyEditorFont(key) {
+    const name = Object.prototype.hasOwnProperty.call(EDITOR_FONTS, key) ? key : 'default';
+    state.editorFont = name;
+    store.setItem('md-editor-font', name);
+    document.documentElement.style.setProperty('--editor-font', EDITOR_FONTS[name]);
+  }
+
+  /** Rendered size = the size chosen in settings, scaled by the zoom level */
+  function applyEditorMetrics() {
+    const px = state.fontSize * state.zoom;
+    document.documentElement.style.setProperty('--editor-font-size', `${px.toFixed(2)}px`);
+  }
+
+  function applyFontSize(px) {
+    const size = FONT_SIZES.includes(Number(px)) ? Number(px) : 17;
+    state.fontSize = size;
+    store.setItem('md-font-size', String(size));
+    applyEditorMetrics();
+  }
+
+  function applyLineHeight(value) {
+    const lh = LINE_HEIGHTS.includes(String(value)) ? String(value) : '1.8';
+    state.lineHeight = lh;
+    store.setItem('md-line-height', lh);
+    document.documentElement.style.setProperty('--editor-line-height', lh);
+  }
+
+  function applyZoom(factor) {
+    const z = ZOOM_STEPS.includes(Number(factor)) ? Number(factor) : 1;
+    state.zoom = z;
+    store.setItem('md-zoom', String(z));
+    applyEditorMetrics();
+  }
+
+  /** A delta of 0 resets to 100% */
+  function stepZoom(delta) {
+    if (!delta) {
+      applyZoom(1);
+      showToast('内容缩放已重置为 100%');
+      return;
+    }
+    const at = ZOOM_STEPS.indexOf(state.zoom);
+    const next = Math.min(ZOOM_STEPS.length - 1, Math.max(0, (at < 0 ? 2 : at) + delta));
+    applyZoom(ZOOM_STEPS[next]);
+    showToast(`内容缩放 ${Math.round(state.zoom * 100)}%`);
   }
 
   function applyTheme(theme) {
@@ -1015,10 +1164,31 @@
     el.fileTree.appendChild(frag);
   }
 
+  /**
+   * Active / dirty markers only, with no DOM rebuild.
+   *
+   * These two classes were the whole reason renderTree() ran on every keystroke
+   * (markDocChanged → renderTree) and on every click into a pane: it re-created
+   * every row, collapsed subtrees included, to move one CSS class.
+   */
+  function refreshTreeMarkers() {
+    if (!el.fileTree) return;
+    const active = getActiveDoc();
+    const activePath = active ? active.path : null;
+    for (const wrap of el.fileTree.querySelectorAll('.tree-node')) {
+      const row = wrap.querySelector(':scope > .tree-item');
+      if (!row) continue;
+      const path = wrap.dataset.path;
+      row.classList.toggle('active', !!activePath && path === activePath);
+      if (wrap.dataset.type === 'file') row.classList.toggle('dirty', anyDirtyForPath(path));
+    }
+  }
+
   function renderNode(node, depth) {
     const wrap = document.createElement('div');
     wrap.className = 'tree-node';
     wrap.dataset.path = node.path;
+    wrap.dataset.type = node.type;
 
     const row = document.createElement('div');
     row.className = 'tree-item';
@@ -1180,7 +1350,7 @@
 
   function createPane(atIndex = -1) {
     if (state.panes.length >= 3) {
-      alert('最多支持 3 个分栏');
+      showToast('最多支持 3 个分栏', 'warn');
       return null;
     }
     const id = `pane-${++paneSeq}`;
@@ -1252,7 +1422,7 @@
     ensurePanesVisible();
     updateOutline();
     updateStatus();
-    renderTree();
+    refreshTreeMarkers();
   }
 
   function relocateTab(path, fromPaneId, toPaneId) {
@@ -1280,7 +1450,7 @@
     }
     updateOutline();
     updateStatus();
-    renderTree();
+    refreshTreeMarkers();
   }
 
   let dragTabPayload = null;
@@ -1362,7 +1532,7 @@
     ensurePanesVisible();
     updateOutline();
     updateStatus();
-    renderTree();
+    refreshTreeMarkers();
   }
 
   function splitRight() {
@@ -1390,7 +1560,7 @@
     syncPaneToDoc(getPane(paneId));
     updateOutline();
     updateStatus();
-    renderTree();
+    refreshTreeMarkers();
     // The find panel targets the active document. Re-scan when that changed
     // (not on every click into a pane — getValue() is a full serialization),
     // and never scroll: switching tabs must not yank the view to a match.
@@ -1682,17 +1852,26 @@
     renderPaneTabs(pane);
     if (doc) initVditor(pane, doc.content);
     updateStatus();
-    renderTree();
+    refreshTreeMarkers();
   }
 
-  function closeTab(pane, path) {
+  async function closeTab(pane, path) {
     const doc = state.docs.get(path);
     if (doc && isDirty(doc)) {
-      // only confirm if no other pane has it open
+      // only ask if no other pane has it open
       const others = state.panes.some((p) => p.id !== pane.id && p.tabs.includes(path));
       if (!others) {
-        const ok = confirm(`「${doc.name}」有未保存更改，确定关闭？`);
+        const ok = await askConfirm({
+          title: '有未保存的更改',
+          lead: `「${doc.name}」有未保存的更改，关闭标签会丢弃它们。`,
+          detail: '本地崩溃草稿也会一并清除。',
+          confirmLabel: '丢弃并关闭',
+          cancelLabel: '继续编辑',
+          danger: true,
+        });
         if (!ok) return;
+        // The prompt is async: the tab may be gone by now, or already saved
+        if (!pane.tabs.includes(path)) return;
       }
     }
     flushPane(pane);
@@ -1735,7 +1914,7 @@
     ensurePanesVisible();
     updateOutline();
     updateStatus();
-    renderTree();
+    refreshTreeMarkers();
   }
 
   // ───────── Session (tabs / splits / scroll across restarts) ─────────
@@ -2370,7 +2549,9 @@
     doc.editedInPaneId = pane.id;
     el.btnSave.disabled = !isDirty(doc);
     renderPaneTabs(pane);
-    renderTree();
+    // Markers only: rebuilding the whole tree on every keystroke was the P3
+    // "每敲一字全量重建文件树" item.
+    refreshTreeMarkers();
     updateStatus();
 
     // Timers live on the doc, not globally — editing doc B must not cancel
@@ -2395,7 +2576,7 @@
       doc.autosaveTimer = setTimeout(() => {
         const d = state.docs.get(doc.path);
         if (d === doc && isDirty(d)) saveDoc(d, { silent: true });
-      }, 1500);
+      }, state.autosaveDelay);
     }
 
     clearTimeout(state.outlineTimer);
@@ -2439,7 +2620,7 @@
 
   async function handleImageUpload(pane, files) {
     if (!pane.activePath) {
-      alert('请先打开或保存一个文档，再粘贴图片');
+      showToast('请先打开或保存一个文档，再粘贴图片', 'warn');
       return;
     }
     const list = Array.from(files || []);
@@ -2453,6 +2634,7 @@
             name: file.name,
             data: dataUrl,
             mime: file.type,
+            dir: state.imageDir,
           }),
         });
         const md = `\n![${file.name || 'image'}](${res.mdPath})\n`;
@@ -2461,7 +2643,7 @@
           onVditorInput(pane);
         }
       } catch (e) {
-        alert('图片上传失败：' + e.message);
+        showToast(`图片上传失败：${e.message}`, 'error', 5000);
       }
     }
   }
@@ -2535,7 +2717,7 @@
       const active = getActiveDoc();
       el.btnSave.disabled = !active || !isDirty(active);
       renderAllTabs();
-      renderTree();
+      refreshTreeMarkers();
       updateStatus();
       return true;
     } catch (e) {
@@ -2554,16 +2736,21 @@
           return false;
         }
         if (quitting) return false;
-        const overwrite = confirm(
-          `「${doc.name}」在磁盘上已被其他程序修改。\n\n` +
-            '确定 = 用当前编辑器内容覆盖磁盘版本\n' +
-            '取消 = 暂不保存（编辑内容保留在编辑器与草稿中）'
-        );
+        const overwrite = await askConfirm({
+          title: '磁盘上的版本已改变',
+          lead: `「${doc.name}」在磁盘上已被其他程序修改。`,
+          detail:
+            '覆盖 = 用编辑器里的内容写掉磁盘版本；' +
+            '暂不保存 = 什么都不写，编辑内容留在编辑器和本地草稿里。',
+          confirmLabel: '覆盖磁盘版本',
+          cancelLabel: '暂不保存',
+          danger: true,
+        });
         if (overwrite) return saveDoc(doc, { force: true });
         return false;
       }
       if (silent) showToast(`自动保存失败：${e.message}`, 'error');
-      else alert('保存失败：' + e.message);
+      else showToast(`保存失败：${e.message}`, 'error', 6000);
       return false;
     } finally {
       setTimeout(() => {
@@ -3478,7 +3665,7 @@
       await refreshTree();
       await openFile(rel);
     } catch (e) {
-      alert(e.message);
+      showToast(`新建文件失败：${e.message}`, 'error', 5000);
     } finally {
       setTimeout(() => {
         state.suppressFs = false;
@@ -3501,7 +3688,7 @@
       state.expanded.add(rel);
       await refreshTree();
     } catch (e) {
-      alert(e.message);
+      showToast(`新建文件夹失败：${e.message}`, 'error', 5000);
     } finally {
       setTimeout(() => {
         state.suppressFs = false;
@@ -3587,7 +3774,7 @@
       renderAllTabs();
       updateStatus();
     } catch (e) {
-      alert(e.message);
+      showToast(`重命名失败：${e.message}`, 'error', 5000);
     } finally {
       setTimeout(() => {
         state.suppressFs = false;
@@ -3598,10 +3785,14 @@
   async function deleteNode(node) {
     const canTrash =
       isDesktopApp() && typeof window.desktop.trashItem === 'function' && !!state.workspace;
-    const msg = canTrash
-      ? `确定删除「${node.name}」？将移动到系统回收站。`
-      : `确定删除「${node.name}」？此操作不可撤销。`;
-    if (!confirm(msg)) return;
+    const ok = await askConfirm({
+      title: node.type === 'dir' ? '删除文件夹' : '删除文件',
+      lead: `删除「${node.name}」？`,
+      detail: canTrash ? '会移动到系统回收站，可以从那里找回。' : '将直接从磁盘删除，无法撤销。',
+      confirmLabel: canTrash ? '移到回收站' : '永久删除',
+      danger: true,
+    });
+    if (!ok) return;
     state.suppressFs = true;
     try {
       let trashed = false;
@@ -3651,7 +3842,7 @@
       await refreshTree();
       updateStatus();
     } catch (e) {
-      alert(e.message);
+      showToast(`删除失败：${e.message}`, 'error', 5000);
     } finally {
       setTimeout(() => {
         state.suppressFs = false;
@@ -3690,7 +3881,7 @@
         if (folder) await confirmOpenFolder(folder);
       } catch (e) {
         console.error(e);
-        alert('打开文件夹失败：' + (e.message || e));
+        showToast(`打开文件夹失败：${e.message || e}`, 'error', 5000);
       }
       return;
     }
@@ -3743,7 +3934,7 @@
           '<div style="padding:12px;color:var(--fg-muted);font-size:12px;">无子文件夹</div>';
       }
     } catch (e) {
-      alert(e.message);
+      showToast(`无法列出目录：${e.message}`, 'error', 5000);
     }
   }
 
@@ -3752,7 +3943,7 @@
       await openWorkspace(path);
       closeFolderModal();
     } catch (e) {
-      alert('无法打开文件夹：' + e.message);
+      showToast(`无法打开文件夹：${e.message}`, 'error', 5000);
     }
   }
 
@@ -3914,6 +4105,27 @@
         break;
       case 'export-md':
         exportAs('md');
+        break;
+      case 'copy-rich':
+        copyRendered('rich');
+        break;
+      case 'copy-wechat':
+        copyRendered('wechat');
+        break;
+      case 'settings':
+        openSettings();
+        break;
+      case 'palette':
+        openPalette();
+        break;
+      case 'zoom-in':
+        stepZoom(1);
+        break;
+      case 'zoom-out':
+        stepZoom(-1);
+        break;
+      case 'zoom-reset':
+        stepZoom(0);
         break;
       default:
         break;
@@ -4700,6 +4912,167 @@
     }
   }
 
+  // ───────── Copy as rich text / WeChat ─────────
+  /*
+   * Both targets need the same thing: styles carried on the elements themselves.
+   * Word and Outlook drop <style> blocks, and the WeChat MP editor strips both
+   * <style> and class attributes — so a stylesheet survives neither, inlined in
+   * the head or not. These rules are therefore written as per-element
+   * declarations and applied to a rendered copy, never to the live editor.
+   */
+  const RICH_STYLES = [
+    ['h1', 'font-size:26px;font-weight:700;line-height:1.35;margin:26px 0 14px'],
+    ['h2', 'font-size:22px;font-weight:700;line-height:1.4;margin:24px 0 12px'],
+    ['h3', 'font-size:18px;font-weight:700;line-height:1.45;margin:20px 0 10px'],
+    ['h4,h5,h6', 'font-size:16px;font-weight:700;margin:18px 0 8px'],
+    ['p', 'margin:0 0 14px;line-height:1.75'],
+    ['ul,ol', 'margin:0 0 14px;padding-left:24px'],
+    ['li', 'margin:4px 0;line-height:1.75'],
+    ['blockquote', 'margin:16px 0;padding:6px 14px;border-left:3px solid #d0d7de;color:#57606a'],
+    [
+      'pre',
+      'margin:16px 0;padding:14px 16px;background:#f6f8fa;border:1px solid #d0d7de;' +
+        'border-radius:6px;overflow-x:auto;font-family:Consolas,Monaco,monospace;' +
+        'font-size:13px;line-height:1.55;white-space:pre-wrap',
+    ],
+    ['pre code', 'background:none;border:none;padding:0;font-size:inherit;font-family:inherit'],
+    [
+      ':not(pre) > code',
+      'padding:2px 5px;background:rgba(175,184,193,0.25);border-radius:4px;' +
+        'font-family:Consolas,Monaco,monospace;font-size:0.92em',
+    ],
+    ['table', 'border-collapse:collapse;margin:16px 0;width:100%;font-size:14px'],
+    ['th', 'border:1px solid #d0d7de;padding:7px 12px;background:#f6f8fa;font-weight:600'],
+    ['td', 'border:1px solid #d0d7de;padding:7px 12px'],
+    ['img', 'max-width:100%;height:auto'],
+    ['a', 'color:#0969da;text-decoration:none'],
+    ['hr', 'border:none;border-top:1px solid #d0d7de;margin:24px 0'],
+    ['mark', 'background:#fff8c5'],
+  ];
+
+  /**
+   * WeChat variant. The differences are not decoration: its editor renders on
+   * phones (larger body text, more line height), sets Chinese text badly without
+   * explicit letter-spacing, and expects block images centred.
+   */
+  const WECHAT_STYLES = [
+    ...RICH_STYLES,
+    ['p', 'margin:0 0 18px;line-height:1.8;letter-spacing:0.5px;font-size:16px;color:#3f3f3f'],
+    ['li', 'margin:6px 0;line-height:1.8;letter-spacing:0.5px;font-size:16px;color:#3f3f3f'],
+    ['h1', 'font-size:22px;font-weight:700;line-height:1.4;margin:28px 0 16px;color:#1a1a1a'],
+    ['h2', 'font-size:19px;font-weight:700;line-height:1.4;margin:26px 0 14px;color:#1a1a1a'],
+    ['h3', 'font-size:17px;font-weight:700;line-height:1.5;margin:22px 0 12px;color:#1a1a1a'],
+    [
+      'blockquote',
+      'margin:18px 0;padding:12px 16px;background:#f7f7f7;border-left:4px solid #d8d8d8;' +
+        'color:#666;font-size:15px;line-height:1.8',
+    ],
+    ['img', 'max-width:100%;height:auto;display:block;margin:16px auto'],
+    ['a', 'color:#576b95;text-decoration:none'],
+  ];
+
+  const RICH_WRAP_STYLE =
+    'font-family:-apple-system,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;' +
+    'font-size:15px;line-height:1.75;color:#24292f;word-break:break-word';
+  const WECHAT_WRAP_STYLE =
+    'font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;' +
+    'font-size:16px;line-height:1.8;color:#3f3f3f;letter-spacing:0.5px;word-break:break-word';
+
+  /**
+   * Apply the rules in order, keeping whatever style the renderer already put on
+   * the element: KaTeX positions every glyph with inline styles, and overwriting
+   * them turns a formula into a heap of characters. Ours go first so theirs win.
+   */
+  function inlineStyles(root, rules) {
+    for (const [selector, css] of rules) {
+      root.querySelectorAll(selector).forEach((node) => {
+        // Never reach inside a rendered formula or diagram
+        if (node.closest('.katex, svg, .language-mermaid')) return;
+        const own = node.getAttribute('style');
+        node.setAttribute('style', own ? `${css};${own}` : css);
+      });
+    }
+  }
+
+  async function writeClipboard(html, text) {
+    if (navigator.clipboard && typeof window.ClipboardItem === 'function') {
+      try {
+        await navigator.clipboard.write([
+          new window.ClipboardItem({
+            'text/html': new Blob([html], { type: 'text/html' }),
+            'text/plain': new Blob([text], { type: 'text/plain' }),
+          }),
+        ]);
+        return true;
+      } catch {
+        /* fall through to the selection route */
+      }
+    }
+    // Fallback: let the browser serialize a real selection. The caret is saved
+    // and restored — when this runs it is usually sitting in the editor.
+    const holder = document.createElement('div');
+    holder.setAttribute('aria-hidden', 'true');
+    holder.style.cssText = 'position:fixed;left:-99999px;top:0;user-select:text';
+    holder.innerHTML = html;
+    document.body.appendChild(holder);
+    const sel = window.getSelection();
+    const saved = sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+    let ok = false;
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(holder);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      ok = document.execCommand('copy');
+    } catch {
+      ok = false;
+    } finally {
+      if (sel) {
+        sel.removeAllRanges();
+        if (saved) sel.addRange(saved);
+      }
+      holder.remove();
+    }
+    return ok;
+  }
+
+  async function copyRendered(flavour) {
+    const doc = currentExportDoc();
+    if (!doc) return;
+    const wechat = flavour === 'wechat';
+    try {
+      showToast(wechat ? '正在生成公众号格式…' : '正在生成富文本…');
+      const stage = await renderExportStage(doc);
+      try {
+        inlineStyles(stage, wechat ? WECHAT_STYLES : RICH_STYLES);
+        const wrap = document.createElement('div');
+        wrap.setAttribute('style', wechat ? WECHAT_WRAP_STYLE : RICH_WRAP_STYLE);
+        while (stage.firstChild) wrap.appendChild(stage.firstChild);
+        const html = wrap.outerHTML;
+        if (!(await writeClipboard(html, wrap.innerText || ''))) {
+          showToast('复制失败：系统剪贴板拒绝了写入', 'error', 5000);
+          return;
+        }
+        // Local images travel as data: URIs. Word and 飞书 accept them; the
+        // WeChat editor usually will not, so say so rather than let the author
+        // discover it after publishing.
+        const hasLocalImage = /<img[^>]+src="data:/i.test(html);
+        showToast(
+          wechat
+            ? '已复制公众号格式，粘贴到公众号编辑器即可' +
+                (hasLocalImage ? '（本地图片可能需要在编辑器里重新上传）' : '')
+            : '已复制富文本，粘贴到 Word / 邮件 / 飞书文档即可',
+          'success',
+          wechat && hasLocalImage ? 7000 : 4000
+        );
+      } finally {
+        stage.remove();
+      }
+    } catch (e) {
+      showToast(`复制失败：${e.message}`, 'error', 5000);
+    }
+  }
+
   // ───────── Word (.docx) model ─────────
   // The main process has no DOM, so the renderer — which already has the
   // rendered document in front of it — walks it into plain JSON blocks and
@@ -5012,70 +5385,273 @@
     }
   }
 
+  // ───────── Settings dialog ─────────
+  function openSettings() {
+    if (!el.settingsModal) return;
+    syncSettingsControls();
+    el.settingsModal.hidden = false;
+    $('#set-theme')?.focus();
+  }
+
+  function closeSettings() {
+    if (el.settingsModal) el.settingsModal.hidden = true;
+  }
+
+  /** Push current state into the controls — the dialog is opened, not rebuilt */
+  function syncSettingsControls() {
+    const set = (sel, value) => {
+      const node = $(sel);
+      if (node) node.value = String(value);
+    };
+    set('#set-theme', state.theme);
+    set('#set-font', state.editorFont);
+    set('#set-font-size', state.fontSize);
+    set('#set-line-height', state.lineHeight);
+    set('#set-autosave-delay', state.autosaveDelay);
+    set('#set-image-dir', state.imageDir);
+    const check = (sel, on) => {
+      const node = $(sel);
+      if (node) node.checked = !!on;
+    };
+    check('#settings-autosave', state.autosave);
+    check('#settings-session', state.sessionRestore);
+    check('#settings-save-guard', state.saveGuard);
+    $$('.settings-width-btn').forEach((b) => {
+      b.classList.toggle('active', Number(b.dataset.width) === state.contentWidth);
+    });
+    renderImageDirHint();
+  }
+
+  /**
+   * Spell out where the next pasted image will land. "assets/" means nothing
+   * until you know *which* assets/, and the answer moves with the document — so
+   * show it against the document that is actually open.
+   */
+  function renderImageDirHint() {
+    const hint = $('#set-image-dir-hint');
+    if (!hint) return;
+    const doc = getActiveDoc();
+    const docPath = doc ? doc.path : '笔记/示例.md';
+    const dir = docPath.includes('/') ? docPath.slice(0, docPath.lastIndexOf('/')) : '';
+    const base = docPath.slice(docPath.lastIndexOf('/') + 1).replace(/\.[^.]+$/, '');
+    const target =
+      state.imageDir === 'root'
+        ? 'assets/'
+        : state.imageDir === 'perDoc'
+          ? `${dir ? dir + '/' : ''}assets/${base}/`
+          : `${dir ? dir + '/' : ''}assets/`;
+    hint.textContent = `编辑「${docPath}」时粘贴的图片会写到：${target}（Markdown 里始终用相对路径引用）`;
+  }
+
+  function bindSettingsDialog() {
+    $('#btn-settings')?.addEventListener('click', openSettings);
+    $('#settings-close')?.addEventListener('click', closeSettings);
+    el.settingsModal?.addEventListener('mousedown', (e) => {
+      if (e.target === el.settingsModal) closeSettings();
+    });
+
+    $('#set-theme')?.addEventListener('change', (e) => applyTheme(e.target.value));
+    $('#set-font')?.addEventListener('change', (e) => applyEditorFont(e.target.value));
+    $('#set-font-size')?.addEventListener('change', (e) => applyFontSize(e.target.value));
+    $('#set-line-height')?.addEventListener('change', (e) => applyLineHeight(e.target.value));
+    $$('.settings-width-btn').forEach((btn) => {
+      btn.addEventListener('click', () => applyContentWidth(btn.dataset.width));
+    });
+
+    $('#settings-autosave')?.addEventListener('change', (e) => {
+      state.autosave = e.target.checked;
+      store.setItem('md-autosave', state.autosave ? '1' : '0');
+      showToast(state.autosave ? '已开启自动保存' : '已关闭自动保存');
+    });
+    $('#set-autosave-delay')?.addEventListener('change', (e) => {
+      const ms = Number(e.target.value);
+      state.autosaveDelay = AUTOSAVE_DELAYS.includes(ms) ? ms : 1500;
+      store.setItem('md-autosave-delay', String(state.autosaveDelay));
+    });
+    $('#settings-save-guard')?.addEventListener('change', (e) => {
+      state.saveGuard = e.target.checked;
+      store.setItem('md-save-guard', state.saveGuard ? '1' : '0');
+      showToast(
+        state.saveGuard ? '已开启保存保护' : '已关闭保存保护：保存将不再检查内容是否会被改动',
+        state.saveGuard ? 'info' : 'warn'
+      );
+    });
+    $('#settings-session')?.addEventListener('change', (e) => {
+      state.sessionRestore = e.target.checked;
+      store.setItem('md-session-restore', state.sessionRestore ? '1' : '0');
+      if (state.sessionRestore) {
+        scheduleSessionSave();
+      } else {
+        // Turning it off must also forget what was already recorded.
+        lastSessionJson = '';
+        store.removeItem(SESSION_KEY);
+      }
+      showToast(state.sessionRestore ? '已开启会话恢复' : '已关闭会话恢复');
+    });
+    $('#set-image-dir')?.addEventListener('change', (e) => {
+      state.imageDir = IMAGE_DIRS.includes(e.target.value) ? e.target.value : 'sibling';
+      store.setItem('md-image-dir', state.imageDir);
+      renderImageDirHint();
+    });
+  }
+
+  // ───────── Command palette (Ctrl+Shift+P) ─────────
+  /**
+   * Every command reachable from a menu or a shortcut, in one searchable list.
+   * The list is the single source of truth for what the app can do — `run` calls
+   * the same function the menu item does, so there is no second implementation
+   * to drift.
+   */
+  const COMMANDS = [
+    { id: 'settings', title: '设置', hint: 'Ctrl+,', run: openSettings },
+    { id: 'quick-open', title: '快速打开文件', hint: 'Ctrl+P', run: () => openQuickOpen() },
+    { id: 'search', title: '在工作区中搜索', hint: 'Ctrl+Shift+F', run: openSearchOverlay },
+    { id: 'find', title: '查找', hint: 'Ctrl+F', run: () => openFindPanel(false) },
+    { id: 'replace', title: '替换', hint: 'Ctrl+H', run: () => openFindPanel(true) },
+    { id: 'save', title: '保存当前文档', hint: 'Ctrl+S', run: () => saveActive() },
+    { id: 'new-file', title: '新建文件', hint: 'Ctrl+N', run: () => createFile('') },
+    { id: 'new-folder', title: '新建文件夹', run: () => createFolder('') },
+    { id: 'open-folder', title: '打开文件夹', hint: 'Ctrl+O', run: openFolderModal },
+    { id: 'refresh', title: '刷新文件树', run: () => refreshTree().catch(() => {}) },
+    { id: 'sidebar', title: '显示 / 隐藏资源管理器', hint: 'Ctrl+B', run: toggleSidebar },
+    { id: 'outline', title: '固定 / 隐藏大纲', hint: 'Ctrl+Shift+O', run: toggleOutlinePanel },
+    { id: 'split', title: '向右分栏', hint: 'Ctrl+Shift+\\', run: splitRight },
+    {
+      id: 'theme',
+      title: '切换深色 / 浅色主题',
+      hint: 'Ctrl+\\',
+      run: () => applyTheme(state.theme === 'dark' ? 'light' : 'dark'),
+    },
+    { id: 'zoom-in', title: '放大正文', hint: 'Ctrl+=', run: () => stepZoom(1) },
+    { id: 'zoom-out', title: '缩小正文', hint: 'Ctrl+-', run: () => stepZoom(-1) },
+    { id: 'zoom-reset', title: '恢复默认字号', hint: 'Ctrl+0', run: () => stepZoom(0) },
+    { id: 'copy-rich', title: '复制为富文本', hint: 'Ctrl+Shift+C', run: () => copyRendered('rich') },
+    { id: 'copy-wechat', title: '复制为公众号格式', run: () => copyRendered('wechat') },
+    { id: 'export-pdf', title: '导出 PDF', run: () => exportAs('pdf') },
+    { id: 'export-docx', title: '导出 Word (.docx)', run: () => exportAs('docx') },
+    { id: 'export-html', title: '导出单文件 HTML', run: () => exportAs('html') },
+    { id: 'export-md', title: '导出 Markdown 副本', run: () => exportAs('md') },
+    {
+      id: 'close-tab',
+      title: '关闭当前标签',
+      hint: 'Ctrl+W',
+      run: () => {
+        const pane = getActivePane();
+        if (pane && pane.activePath) closeTab(pane, pane.activePath);
+      },
+    },
+  ];
+
+  const palette = { items: [], index: 0, open: false };
+
+  function renderPalette() {
+    const list = el.paletteList;
+    if (!list) return;
+    list.innerHTML = '';
+    if (!palette.items.length) {
+      list.innerHTML = '<div class="quickopen-empty">没有匹配的命令</div>';
+      return;
+    }
+    palette.items.forEach((cmd, i) => {
+      const row = document.createElement('div');
+      row.className = 'quickopen-item' + (i === palette.index ? ' active' : '');
+      const name = document.createElement('span');
+      name.className = 'qo-name';
+      name.textContent = cmd.title;
+      row.appendChild(name);
+      if (cmd.hint) {
+        const hint = document.createElement('span');
+        hint.className = 'qo-dir';
+        hint.textContent = cmd.hint;
+        row.appendChild(hint);
+      }
+      row.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        runPalette(i);
+      });
+      list.appendChild(row);
+    });
+    list.querySelector('.quickopen-item.active')?.scrollIntoView({ block: 'nearest' });
+  }
+
+  function updatePalette() {
+    const q = (el.paletteInput?.value || '').trim();
+    palette.items = q
+      ? COMMANDS.map((cmd) => ({ cmd, s: fuzzyScore(cmd.title + ' ' + cmd.id, q) }))
+          .filter((x) => x.s >= 0)
+          .sort((a, b) => b.s - a.s)
+          .map((x) => x.cmd)
+      : COMMANDS.slice();
+    palette.index = 0;
+    renderPalette();
+  }
+
+  function openPalette() {
+    if (!el.paletteOverlay || !el.paletteInput) return;
+    palette.open = true;
+    el.paletteOverlay.hidden = false;
+    el.paletteInput.value = '';
+    updatePalette();
+    el.paletteInput.focus();
+  }
+
+  function closePalette() {
+    palette.open = false;
+    if (el.paletteOverlay) el.paletteOverlay.hidden = true;
+  }
+
+  function runPalette(i) {
+    const cmd = palette.items[i != null ? i : palette.index];
+    closePalette();
+    if (!cmd) return;
+    try {
+      cmd.run();
+    } catch (e) {
+      showToast(`命令执行失败：${e.message}`, 'error');
+    }
+  }
+
+  function bindPalette() {
+    el.paletteInput?.addEventListener('input', updatePalette);
+    el.paletteInput?.addEventListener('keydown', (e) => {
+      // Keep these away from the global shortcut handler, which would otherwise
+      // reopen the palette on Ctrl+Shift+P and reset the query
+      e.stopPropagation();
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        palette.index = Math.min(palette.index + 1, palette.items.length - 1);
+        renderPalette();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        palette.index = Math.max(palette.index - 1, 0);
+        renderPalette();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        runPalette();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        closePalette();
+      }
+    });
+    el.paletteOverlay?.addEventListener('click', (e) => {
+      if (e.target === el.paletteOverlay) closePalette();
+    });
+  }
+
   // ───────── Events ─────────
   function bindEvents() {
     $('#btn-theme')?.addEventListener('click', () =>
       applyTheme(state.theme === 'dark' ? 'light' : 'dark')
     );
-    const settingsPop = $('#settings-pop');
-    $('#btn-settings')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (!settingsPop) return;
-      settingsPop.hidden = !settingsPop.hidden;
-    });
-    $$('.settings-width-btn').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        applyContentWidth(btn.dataset.width);
-      });
-    });
-    const autosaveCheck = $('#settings-autosave');
-    if (autosaveCheck) {
-      autosaveCheck.checked = state.autosave;
-      autosaveCheck.addEventListener('change', () => {
-        state.autosave = autosaveCheck.checked;
-        store.setItem('md-autosave', state.autosave ? '1' : '0');
-        showToast(state.autosave ? '已开启自动保存' : '已关闭自动保存');
-      });
-    }
-    const sessionCheck = $('#settings-session');
-    if (sessionCheck) {
-      sessionCheck.checked = state.sessionRestore;
-      sessionCheck.addEventListener('change', () => {
-        state.sessionRestore = sessionCheck.checked;
-        store.setItem('md-session-restore', state.sessionRestore ? '1' : '0');
-        if (state.sessionRestore) {
-          scheduleSessionSave();
-        } else {
-          // Turning it off must also forget what was already recorded.
-          lastSessionJson = '';
-          store.removeItem(SESSION_KEY);
-        }
-        showToast(state.sessionRestore ? '已开启会话恢复' : '已关闭会话恢复');
-      });
-    }
-    const guardCheck = $('#settings-save-guard');
-    if (guardCheck) {
-      guardCheck.checked = state.saveGuard;
-      guardCheck.addEventListener('change', () => {
-        state.saveGuard = guardCheck.checked;
-        store.setItem('md-save-guard', state.saveGuard ? '1' : '0');
-        showToast(
-          state.saveGuard ? '已开启保存保护' : '已关闭保存保护：保存将不再检查内容是否会被改动',
-          state.saveGuard ? 'info' : 'warn'
-        );
-      });
-    }
-    document.addEventListener('click', (e) => {
-      if (!settingsPop || settingsPop.hidden) return;
-      if (e.target.closest('#settings-pop') || e.target.closest('#btn-settings')) return;
-      settingsPop.hidden = true;
-    });
+    bindSettingsDialog();
+    bindPalette();
     $('#btn-toggle-sidebar')?.addEventListener('click', toggleSidebar);
     $('#btn-save')?.addEventListener('click', () => saveActive());
     $('#btn-open-folder')?.addEventListener('click', openFolderModal);
     $('#btn-welcome-open')?.addEventListener('click', openFolderModal);
-    $('#btn-refresh')?.addEventListener('click', () => refreshTree().catch(alert));
+    $('#btn-refresh')?.addEventListener('click', () =>
+      refreshTree().catch((e) => showToast(`刷新失败：${e.message}`, 'error'))
+    );
     $('#btn-new-file')?.addEventListener('click', () => createFile(''));
     $('#btn-new-folder')?.addEventListener('click', () => createFolder(''));
     $('#modal-close')?.addEventListener('click', closeFolderModal);
@@ -5188,9 +5764,36 @@
 
     document.addEventListener('keydown', (e) => {
       const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.shiftKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        openPalette();
+        return;
+      }
       if (mod && !e.shiftKey && e.key.toLowerCase() === 'p') {
         e.preventDefault();
         openQuickOpen();
+        return;
+      }
+      // Content zoom. Read from event.code: Shift and non-US layouts rewrite
+      // event.key for these keys, but the physical key does not move.
+      if (mod && !e.altKey && ['Equal', 'NumpadAdd'].includes(e.code)) {
+        e.preventDefault();
+        stepZoom(1);
+        return;
+      }
+      if (mod && !e.altKey && ['Minus', 'NumpadSubtract'].includes(e.code)) {
+        e.preventDefault();
+        stepZoom(-1);
+        return;
+      }
+      if (mod && !e.altKey && !e.shiftKey && ['Digit0', 'Numpad0'].includes(e.code)) {
+        e.preventDefault();
+        stepZoom(0);
+        return;
+      }
+      if (mod && !e.shiftKey && e.key === ',') {
+        e.preventDefault();
+        openSettings();
         return;
       }
       // Ctrl+F is in-document find; workspace search stays on Ctrl+Shift+F
@@ -5259,8 +5862,10 @@
         hideContextMenu();
         hideFormatBar();
         closeQuickOpen();
+        closePalette();
         closeSearchOverlay();
         closeFindPanel();
+        closeSettings();
         if (el.folderModal && !el.folderModal.hidden) closeFolderModal();
         if (el.promptModal && !el.promptModal.hidden) el.promptModal.hidden = true;
       }
@@ -5298,6 +5903,17 @@
     // Default on — only an explicit '0' disables it
     state.sessionRestore = store.getItem('md-session-restore') !== '0';
     state.saveGuard = store.getItem('md-save-guard') !== '0';
+    state.editorFont = store.getItem('md-editor-font') || 'default';
+    const size = parseInt(store.getItem('md-font-size') || '17', 10);
+    state.fontSize = FONT_SIZES.includes(size) ? size : 17;
+    const lh = store.getItem('md-line-height') || '1.8';
+    state.lineHeight = LINE_HEIGHTS.includes(lh) ? lh : '1.8';
+    const zoom = parseFloat(store.getItem('md-zoom') || '1');
+    state.zoom = ZOOM_STEPS.includes(zoom) ? zoom : 1;
+    const delay = parseInt(store.getItem('md-autosave-delay') || '1500', 10);
+    state.autosaveDelay = AUTOSAVE_DELAYS.includes(delay) ? delay : 1500;
+    const imgDir = store.getItem('md-image-dir') || 'sibling';
+    state.imageDir = IMAGE_DIRS.includes(imgDir) ? imgDir : 'sibling';
   }
 
   // ───────── Init ─────────
@@ -5308,6 +5924,10 @@
     // WYSIWYG-only now, so drop any stored value instead of honouring it.
     store.removeItem('md-mode');
     applyContentWidth(state.contentWidth);
+    applyEditorFont(state.editorFont);
+    applyZoom(state.zoom);
+    applyFontSize(state.fontSize);
+    applyLineHeight(state.lineHeight);
     applyTheme(state.theme);
     applyChromeVisibility();
 
@@ -5333,7 +5953,11 @@
     if (isDesktopApp()) {
       if (typeof window.desktop.onOpenFolder === 'function') {
         window.desktop.onOpenFolder((folder) => {
-          if (folder) confirmOpenFolder(folder).catch((e) => alert(e.message));
+          if (folder) {
+            confirmOpenFolder(folder).catch((e) =>
+              showToast(`打开文件夹失败：${e.message}`, 'error', 5000)
+            );
+          }
         });
       }
       if (typeof window.desktop.onCommand === 'function') {

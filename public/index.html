@@ -28,28 +28,8 @@
         <span class="dirty-dot" id="dirty-dot" hidden>●</span>
       </div>
       <div class="titlebar-actions">
-        <button type="button" class="ghost-btn sm" id="btn-settings" title="设置" aria-haspopup="true">⚙</button>
+        <button type="button" class="ghost-btn sm" id="btn-settings" title="设置" aria-haspopup="dialog">⚙</button>
         <button type="button" class="ghost-btn sm" id="btn-theme" title="浅色 / 深色">◐</button>
-        <div class="settings-pop" id="settings-pop" hidden>
-          <div class="settings-label">内容宽度</div>
-          <div class="settings-width-group" role="radiogroup" aria-label="内容宽度">
-            <button type="button" class="settings-width-btn" data-width="60">60%</button>
-            <button type="button" class="settings-width-btn" data-width="65">65%</button>
-            <button type="button" class="settings-width-btn" data-width="70">70%</button>
-          </div>
-          <div class="settings-label">自动保存</div>
-          <label class="quiet-check settings-autosave">
-            <input type="checkbox" id="settings-autosave" /> 修改后自动写入文件
-          </label>
-          <div class="settings-label">会话恢复</div>
-          <label class="quiet-check settings-check">
-            <input type="checkbox" id="settings-session" /> 重启后恢复标签页与分栏
-          </label>
-          <div class="settings-label">保存保护</div>
-          <label class="quiet-check settings-check">
-            <input type="checkbox" id="settings-save-guard" /> 保存会丢内容时先提示
-          </label>
-        </div>
         <!-- Window controls: only meaningful in Electron; always rendered, hidden in browser via CSS -->
         <div class="win-controls" id="win-controls" hidden>
           <button type="button" class="win-btn" id="win-min" title="最小化" aria-label="最小化">
@@ -156,6 +136,14 @@
     </div>
   </div>
 
+  <!-- Command palette (Ctrl+Shift+P). The command list lives in app.js. -->
+  <div class="overlay top" id="palette-overlay" hidden>
+    <div class="overlay-card quickopen-card">
+      <input type="text" id="palette-input" placeholder="输入命令…" spellcheck="false" autocomplete="off" />
+      <div class="quickopen-list" id="palette-list"></div>
+    </div>
+  </div>
+
   <div class="overlay top" id="quickopen-overlay" hidden>
     <div class="overlay-card quickopen-card">
       <input type="text" id="quickopen-input" placeholder="按文件名跳转…" spellcheck="false" autocomplete="off" />
@@ -203,6 +191,128 @@
         <button type="button" class="text-btn danger" id="draft-discard">丢弃草稿</button>
         <button type="button" class="text-btn muted" id="draft-later">暂不恢复</button>
         <button type="button" class="text-btn" id="draft-restore">恢复草稿</button>
+      </div>
+    </div>
+  </div>
+
+  <!--
+    Settings. Used to be a 180px popover with one control (content width) and
+    three checkboxes bolted on underneath; typography and image placement had no
+    UI at all. Grouped by what the reader is changing, and every control writes
+    through to prefs.json immediately — there is no OK button to forget.
+  -->
+  <div class="overlay" id="settings-modal" hidden>
+    <div class="overlay-card settings-card">
+      <div class="modal-head">
+        <span>设置</span>
+        <button type="button" class="ghost-btn" id="settings-close" title="关闭 (Esc)">✕</button>
+      </div>
+      <div class="settings-body">
+        <div class="settings-group-title">外观</div>
+
+        <div class="settings-row">
+          <label for="set-theme">主题</label>
+          <select id="set-theme">
+            <option value="dark">深色</option>
+            <option value="light">浅色</option>
+          </select>
+        </div>
+        <div class="settings-row">
+          <label for="set-font">正文字体</label>
+          <select id="set-font">
+            <option value="default">默认（无衬线）</option>
+            <option value="serif">衬线（宋体 / Georgia）</option>
+            <option value="sans">系统无衬线</option>
+            <option value="mono">等宽</option>
+          </select>
+        </div>
+        <div class="settings-row">
+          <label for="set-font-size">字号</label>
+          <select id="set-font-size">
+            <option value="15">15 px</option>
+            <option value="16">16 px</option>
+            <option value="17">17 px（默认）</option>
+            <option value="18">18 px</option>
+            <option value="19">19 px</option>
+            <option value="21">21 px</option>
+          </select>
+        </div>
+        <div class="settings-row">
+          <label for="set-line-height">行高</label>
+          <select id="set-line-height">
+            <option value="1.5">1.5（紧凑）</option>
+            <option value="1.8">1.8（默认）</option>
+            <option value="2">2.0（宽松）</option>
+            <option value="2.2">2.2</option>
+          </select>
+        </div>
+        <div class="settings-row">
+          <span class="settings-row-label">内容宽度</span>
+          <div class="settings-width-group" role="radiogroup" aria-label="内容宽度">
+            <button type="button" class="settings-width-btn" data-width="60">60%</button>
+            <button type="button" class="settings-width-btn" data-width="65">65%</button>
+            <button type="button" class="settings-width-btn" data-width="70">70%</button>
+          </div>
+        </div>
+
+        <div class="settings-group-title">保存</div>
+
+        <label class="quiet-check settings-check">
+          <input type="checkbox" id="settings-autosave" /> 修改后自动写入文件
+        </label>
+        <div class="settings-row">
+          <label for="set-autosave-delay">自动保存间隔</label>
+          <select id="set-autosave-delay">
+            <option value="1500">1.5 秒（默认）</option>
+            <option value="3000">3 秒</option>
+            <option value="5000">5 秒</option>
+            <option value="10000">10 秒</option>
+          </select>
+        </div>
+        <label class="quiet-check settings-check">
+          <input type="checkbox" id="settings-save-guard" /> 保存会丢内容时先提示
+        </label>
+        <div class="settings-hint">
+          关掉它，保存就不再检查"重新打开后内容是否会变"。表格里未转义的
+          <code>|</code> 这类问题会静默写入磁盘。
+        </div>
+
+        <div class="settings-group-title">会话</div>
+
+        <label class="quiet-check settings-check">
+          <input type="checkbox" id="settings-session" /> 重启后恢复标签页与分栏
+        </label>
+
+        <div class="settings-group-title">粘贴的图片放在哪里</div>
+
+        <div class="settings-row">
+          <label for="set-image-dir">保存位置</label>
+          <select id="set-image-dir">
+            <option value="sibling">文档同级 assets/（默认）</option>
+            <option value="perDoc">文档同级 assets/&lt;文档名&gt;/</option>
+            <option value="root">工作区根目录 assets/</option>
+          </select>
+        </div>
+        <div class="settings-hint" id="set-image-dir-hint"></div>
+      </div>
+    </div>
+  </div>
+
+  <!--
+    Generic confirmation. Replaces window.confirm(), which in a frameless window
+    is a jarring OS-chrome box and, worse, blocks the whole renderer while it is
+    up (the crash-draft prompt used to freeze the editor for exactly that
+    reason). Button labels are set by the caller, so the choice always names the
+    action instead of saying 确定 / 取消.
+  -->
+  <div class="overlay" id="confirm-modal" hidden>
+    <div class="overlay-card modal-card sm">
+      <div class="modal-head"><span id="confirm-title">确认</span></div>
+      <div class="draft-lead" id="confirm-lead"></div>
+      <div class="draft-meta" id="confirm-detail"></div>
+      <div class="modal-actions">
+        <button type="button" class="text-btn muted" id="confirm-cancel">取消</button>
+        <button type="button" class="text-btn" id="confirm-ok">确定</button>
       </div>
     </div>
   </div>
