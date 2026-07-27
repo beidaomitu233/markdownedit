@@ -20,6 +20,7 @@ const filler = (tag, n) =>
   Array.from({ length: n }, (_, i) => `${tag} 段落 ${i + 1}，用来把文档撑长一点。`).join('\n\n');
 
 const FIXTURES = {
+  'box/keep.md': '# 收纳盒\n\n这个文件夹是拖拽移动的目标。\n',
   'long.md': [
     '# 第一章',
     '',
@@ -65,6 +66,8 @@ const FIXTURES = {
 
 const results = [];
 let client = null;
+/** The fixture workspace, so checks can look at what actually landed on disk */
+let currentWorkspace = null;
 
 function record(name, ok, detail) {
   results.push({ name, ok, detail });
@@ -186,7 +189,10 @@ async function runQuery(query, opts = {}) {
 async function makeWorkspace() {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'md-ui-'));
   for (const [name, body] of Object.entries(FIXTURES)) {
-    await fsp.writeFile(path.join(dir, name), body, 'utf8');
+    const file = path.join(dir, name);
+    // fixture keys may name a subdirectory ('box/keep.md')
+    await fsp.mkdir(path.dirname(file), { recursive: true });
+    await fsp.writeFile(file, body, 'utf8');
   }
   return dir;
 }
@@ -907,6 +913,229 @@ async function checkCopyRich() {
   });
 }
 
+async function checkTreeFileOps() {
+  await check('tree: dragging a file onto a folder moves it on disk', async () => {
+    // Open it first: the point of the check is that the open tab follows the
+    // file, otherwise the next Ctrl+S writes to a path that no longer exists.
+    await cdp.openFile(client, 'target.md');
+    const moved = await client.evaluate(`
+      const rowFor = (name) =>
+        [...document.querySelectorAll('#file-tree .tree-item')]
+          .find((r) => r.querySelector('.tree-name').textContent.trim() === name);
+      const src = rowFor('target.md');
+      const dst = rowFor('box');
+      if (!src || !dst) throw new Error('missing tree rows');
+      // A real HTML5 drag cannot be synthesized through CDP input events, so the
+      // drag sequence is dispatched directly — the handlers under test are the
+      // dragstart/dragover/drop listeners themselves.
+      const dt = new DataTransfer();
+      src.dispatchEvent(new DragEvent('dragstart', { dataTransfer: dt, bubbles: true }));
+      dst.dispatchEvent(new DragEvent('dragover', { dataTransfer: dt, bubbles: true, cancelable: true }));
+      const highlighted = dst.classList.contains('drop-target');
+      dst.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+      src.dispatchEvent(new DragEvent('dragend', { dataTransfer: dt, bubbles: true }));
+      return { highlighted };
+    `);
+    assert(moved.highlighted, 'the destination folder was never highlighted');
+    const toast = await client.waitFor(
+      `(() => {
+        const t = [...document.querySelectorAll('.toast')].find((n) => /已移动|移动失败/.test(n.textContent));
+        return t ? t.textContent : null;
+      })()`,
+      8000
+    );
+    assert(/已移动/.test(toast), `move failed: ${toast}`);
+    const onDisk = await fsp
+      .readFile(path.join(currentWorkspace, 'box', 'target.md'), 'utf8')
+      .catch(() => null);
+    assert(onDisk, 'the file is not in box/ on disk');
+    // The open tab has to follow the file, or a later save writes to the old path
+    const tab = await client.waitFor(
+      `(() => {
+        const t = [...document.querySelectorAll('.pane .tab')].find((n) => n.title.includes('target.md'));
+        return t ? t.title : null;
+      })()`,
+      5000
+    );
+    assert(tab.startsWith('box/target.md'), `the tab still points at the old path: ${tab}`);
+    return `${toast.trim()} · tab now ${tab.split('（')[0]}`;
+  });
+
+  await check('tree: a folder cannot be dropped into itself', async () => {
+    const refused = await client.evaluate(`
+      const rowFor = (name) =>
+        [...document.querySelectorAll('#file-tree .tree-item')]
+          .find((r) => r.querySelector('.tree-name').textContent.trim() === name);
+      const box = rowFor('box');
+      const dt = new DataTransfer();
+      box.dispatchEvent(new DragEvent('dragstart', { dataTransfer: dt, bubbles: true }));
+      box.dispatchEvent(new DragEvent('dragover', { dataTransfer: dt, bubbles: true, cancelable: true }));
+      const highlighted = box.classList.contains('drop-target');
+      box.dispatchEvent(new DragEvent('dragend', { dataTransfer: dt, bubbles: true }));
+      return !highlighted;
+    `);
+    assert(refused, 'a folder offered itself as a drop target');
+    return 'no drop target offered';
+  });
+
+  await check('tree: copy path puts the real OS path on the clipboard', async () => {
+    await client.evaluate(`
+      const row = [...document.querySelectorAll('#file-tree .tree-item')]
+        .find((r) => r.querySelector('.tree-name').textContent.trim() === 'links.md');
+      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 200, clientY: 200 }));
+      return true;
+    `);
+    await client.waitFor(`!document.getElementById('context-menu').hidden || null`, 4000);
+    await client.clickSelector('#context-menu button[data-action="copy-path"]');
+    const toast = await client.waitFor(
+      `(() => {
+        const t = [...document.querySelectorAll('.toast')].find((n) => n.textContent.includes('已复制路径'));
+        return t ? t.textContent : null;
+      })()`,
+      5000
+    );
+    assert(toast.includes(currentWorkspace.split(path.sep).pop()), `unexpected path: ${toast}`);
+    assert(toast.includes('links.md'), `unexpected path: ${toast}`);
+    return toast.trim();
+  });
+
+  await check('tree: recent folders list both workspaces and can switch back', async () => {
+    const second = await fsp.mkdtemp(path.join(os.tmpdir(), 'md-ui-2nd-'));
+    await fsp.writeFile(path.join(second, 'other.md'), '# 另一个工作区\n', 'utf8');
+    try {
+      // Opening a second workspace is what makes the first one "recent"
+      await cdp.openWorkspace(client, second);
+      const recent = await client.waitFor(
+        `(() => {
+          const rows = [...document.querySelectorAll('#recent-list .recent-item')];
+          return rows.length >= 2 ? rows.map((r) => r.querySelector('.recent-path').textContent) : null;
+        })()`,
+        8000
+      );
+      assert(
+        recent.some((p) => p === currentWorkspace),
+        `the previous workspace is missing from the list: ${JSON.stringify(recent)}`
+      );
+
+      // and the palette offers it, while hiding the one already open
+      await client.key('P', { code: 'KeyP', keyCode: 80, modifiers: 10 });
+      await client.waitFor(`!document.getElementById('palette-overlay').hidden || null`, 5000);
+      await client.evaluate(`
+        const input = document.getElementById('palette-input');
+        input.value = '最近的文件夹';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      `);
+      const offered = await client.waitFor(
+        `(() => {
+          const rows = [...document.querySelectorAll('#palette-list .quickopen-item')];
+          if (!rows.length) return null;
+          return rows.map((r) => r.querySelector('.qo-dir').textContent);
+        })()`,
+        5000
+      );
+      assert(
+        offered.includes(currentWorkspace),
+        `palette does not offer the previous workspace: ${JSON.stringify(offered)}`
+      );
+      assert(
+        !offered.includes(second),
+        'palette should not offer the workspace that is already open'
+      );
+      // Enter runs the top match; make sure it is the one we want
+      await client.evaluate(`
+        const input = document.getElementById('palette-input');
+        input.value = ${JSON.stringify('最近的文件夹')};
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      `);
+      await client.key('Enter', { code: 'Enter', keyCode: 13 });
+      // Wait for the label to become the *first* workspace, not just any label
+      const back = await client.waitFor(
+        `(() => {
+          const label = document.getElementById('workspace-label');
+          if (!label || label.hidden) return null;
+          return label.title === ${JSON.stringify(currentWorkspace)} ? label.title : null;
+        })()`,
+        10000,
+        'workspace switched back to the first fixture folder'
+      );
+      return `${recent.length} recent folders; switched back to ${back}`;
+    } finally {
+      await fsp.rm(second, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+}
+
+/**
+ * Double-clicking a .md. Two separate paths, both needing their own app
+ * lifecycle: the file named on the command line at startup, and the file handed
+ * to the already-running instance by the single-instance lock.
+ */
+async function checkFileAssociation() {
+  const only = process.argv.slice(2);
+  if (only.length && !only.includes('assoc')) return;
+  const dataDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'md-assoc-'));
+  const docs = await fsp.mkdtemp(path.join(os.tmpdir(), 'md-assoc-docs-'));
+  const first = path.join(docs, '第一个.md');
+  const second = path.join(docs, '第二个.md');
+  await fsp.writeFile(first, '# 第一个\n\n命令行参数打开的文件。\n', 'utf8');
+  await fsp.writeFile(second, '# 第二个\n\n第二个实例交接过来的文件。\n', 'utf8');
+  let app = null;
+  let handoff = null;
+  try {
+    // 1. launched with the file as an argument
+    app = await cdp.launchApp({ userDataDir: dataDir, args: [first] });
+    const c = await cdp.connect();
+    const opened = await c.waitFor(
+      `(() => {
+        const tab = document.querySelector('.pane .tab.active');
+        const label = document.getElementById('workspace-label');
+        if (!tab || !label || label.hidden) return null;
+        return tab.title.startsWith('第一个.md') ? { tab: tab.title, ws: label.title } : null;
+      })()`,
+      25000,
+      'the file named on the command line opens, with its folder as the workspace'
+    );
+    record(
+      'file association: a .md given on the command line opens at startup',
+      opened.ws === docs,
+      `tab ${opened.tab.split('（')[0]} · workspace ${opened.ws}`
+    );
+
+    // 2. a second launch must hand the file over, not start a second app
+    handoff = await cdp.launchApp({ userDataDir: dataDir, args: [second] });
+    const second_opened = await c.waitFor(
+      `(() => {
+        const tab = document.querySelector('.pane .tab.active');
+        return tab && tab.title.startsWith('第二个.md') ? tab.title : null;
+      })()`,
+      20000,
+      'the second instance hands its file to the running window'
+    );
+    const tabs = await c.evaluate(`return document.querySelectorAll('.pane .tab').length;`);
+    c.close();
+    record(
+      'file association: a second launch hands the file to the running window',
+      tabs === 2,
+      `${second_opened.split('（')[0]} opened as a tab in the first window (${tabs} tabs, no second app)`
+    );
+  } catch (e) {
+    record('file association: double-clicked .md opens in the app', false, e.message);
+  } finally {
+    for (const proc of [app, handoff]) {
+      try {
+        if (proc) proc.child.kill();
+      } catch {
+        /* already gone */
+      }
+    }
+    await cdp.sleep(400);
+    await fsp.rm(dataDir, { recursive: true, force: true }).catch(() => {});
+    await fsp.rm(docs, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 /**
  * Window geometry across a restart. Needs its own app lifecycle — two launches
  * sharing one user-data dir — so it runs after the shared instance is gone.
@@ -984,6 +1213,7 @@ async function checkWindowBounds() {
 
 async function main() {
   const workspace = await makeWorkspace();
+  currentWorkspace = workspace;
   console.log(`workspace: ${workspace}`);
   const app = await cdp.launchApp({
     onExit: (code, log) => {
@@ -1004,6 +1234,8 @@ async function main() {
       checkSettingsDialog,
       checkPalette,
       checkCopyRich,
+      // Last: it moves fixture files around and switches workspace
+      checkTreeFileOps,
     ]) {
       await group();
       // A failed check must not poison the next group with a leftover modal
@@ -1026,6 +1258,7 @@ async function main() {
     await fsp.rm(app.dataDir, { recursive: true, force: true }).catch(() => {});
   }
 
+  await checkFileAssociation();
   await checkWindowBounds();
 
   const failed = results.filter((r) => !r.ok);

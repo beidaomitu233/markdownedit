@@ -66,6 +66,18 @@
       "main": "electron/main.js"
     },
     "asar": true,
+    "fileAssociations": [
+      {
+        "ext": [
+          "md",
+          "markdown",
+          "mdx"
+        ],
+        "name": "Markdown 文档",
+        "description": "Markdown 文档",
+        "role": "Editor"
+      }
+    ],
     "win": {
       "target": [
         {

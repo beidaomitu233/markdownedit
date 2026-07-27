@@ -1,5 +1,6 @@
 const { app, BrowserWindow, dialog, shell, Menu, ipcMain } = require('electron');
 const path = require('path');
+const fs = require('fs');
 const fsp = require('fs/promises');
 const crypto = require('crypto');
 
@@ -26,6 +27,14 @@ function createMenu() {
             if (folder && mainWindow) {
               mainWindow.webContents.send('desktop:open-folder', folder);
             }
+          },
+        },
+        {
+          label: '打开文件…',
+          accelerator: 'CmdOrCtrl+Shift+N',
+          click: async () => {
+            const file = await pickMarkdownFile();
+            if (file) openFileInWindow(file);
           },
         },
         {
@@ -184,6 +193,19 @@ async function pickFolder() {
   const result = await dialog.showOpenDialog(mainWindow || undefined, {
     title: '打开文件夹',
     properties: ['openDirectory', 'createDirectory'],
+  });
+  if (result.canceled || !result.filePaths?.length) return null;
+  return result.filePaths[0];
+}
+
+async function pickMarkdownFile() {
+  const result = await dialog.showOpenDialog(mainWindow || undefined, {
+    title: '打开文件',
+    properties: ['openFile'],
+    filters: [
+      { name: 'Markdown', extensions: ['md', 'markdown', 'mdx'] },
+      { name: '所有文件', extensions: ['*'] },
+    ],
   });
   if (result.canceled || !result.filePaths?.length) return null;
   return result.filePaths[0];
@@ -459,6 +481,25 @@ async function requestQuit() {
   }
 }
 
+/**
+ * Show a workspace item in the OS file manager. Scoped to the open workspace for
+ * the same reason trashing is: the renderer hands over a path, and a bug (or a
+ * malicious document driving the API) must not be able to point it anywhere.
+ */
+ipcMain.handle('desktop:showItemInFolder', async (_event, absPath) => {
+  if (typeof absPath !== 'string' || !path.isAbsolute(absPath)) {
+    throw new Error('absolute path required');
+  }
+  const target = path.normalize(absPath);
+  const root = getWorkspaceRoot();
+  if (!root) throw new Error('no workspace open');
+  const normRoot = path.normalize(root);
+  const rel = path.relative(normRoot, target);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('path outside workspace');
+  shell.showItemInFolder(target);
+  return true;
+});
+
 ipcMain.handle('desktop:trash', async (_event, absPath) => {
   if (typeof absPath !== 'string' || !path.isAbsolute(absPath)) {
     throw new Error('absolute path required');
@@ -659,22 +700,109 @@ ipcMain.handle('window:isMaximized', () =>
   !!(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMaximized())
 );
 
-app.whenReady().then(async () => {
-  createMenu();
-  try {
-    await createWindow();
-  } catch (err) {
-    console.error(err);
-    dialog.showErrorBox('启动失败', String(err?.message || err));
-    app.quit();
-  }
+/*
+ * Opening a .md by double-click.
+ *
+ * Windows passes the file as a command-line argument to a *new* process, so the
+ * single-instance lock is what turns that into "open a tab in the window that is
+ * already running" instead of a second copy of the app fighting over the same
+ * files (two instances would each run their own file watcher and their own
+ * crash-draft directory — a recipe for losing edits). macOS uses the open-file
+ * event instead, which can also fire before the app is ready.
+ */
 
-  app.on('activate', async () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      await createWindow();
+/** @type {string|null} */
+let pendingOpenFile = null;
+
+const MD_EXT_RE = /\.(md|markdown|mdx)$/i;
+
+/** The first openable file path in an argv, or null */
+function fileFromArgv(argv) {
+  // argv[0] is the executable; in dev, argv[1] is the app directory
+  const args = argv.slice(app.isPackaged ? 1 : 2);
+  for (const arg of args) {
+    if (typeof arg !== 'string' || arg.startsWith('-')) continue;
+    if (!MD_EXT_RE.test(arg)) continue;
+    try {
+      const abs = path.resolve(arg);
+      if (fs.existsSync(abs) && fs.statSync(abs).isFile()) return abs;
+    } catch {
+      /* not a usable path */
+    }
+  }
+  return null;
+}
+
+/**
+ * Hand a file to the renderer, which opens its folder as the workspace and then
+ * the file itself. Opening the folder is a deliberate product choice: the server
+ * resolves every path against a workspace root, so a "just this one file" mode
+ * would mean a second, less-tested path through the whole file API — and the
+ * folder is what makes the file tree, search and relative links work at all.
+ */
+function openFileInWindow(absPath) {
+  if (!absPath) return;
+  // Nobody to receive it yet, or the page is still coming up: park it and let
+  // the renderer claim it when it is ready. A pushed message would simply be
+  // dropped — the renderer registers its listener partway through an async
+  // init(), well after did-finish-load.
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isLoading()) {
+    pendingOpenFile = absPath;
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.focus();
+  mainWindow.webContents.send('desktop:open-file', absPath);
+}
+
+/** The renderer claims the startup file once it is ready to act on it. */
+ipcMain.handle('desktop:takePendingFile', () => {
+  const file = pendingOpenFile;
+  pendingOpenFile = null;
+  return file;
+});
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  // A second launch (double-clicked file) has handed its argv to the first
+  // instance through the second-instance event; nothing left to do here.
+  app.quit();
+} else {
+  app.on('second-instance', (_event, argv) => {
+    const file = fileFromArgv(argv);
+    if (file) openFileInWindow(file);
+    else if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
     }
   });
-});
+
+  // macOS: can fire before whenReady, hence the pending slot
+  app.on('open-file', (event, filePath) => {
+    event.preventDefault();
+    if (MD_EXT_RE.test(filePath)) openFileInWindow(filePath);
+  });
+
+  app.whenReady().then(async () => {
+    createMenu();
+    pendingOpenFile = pendingOpenFile || fileFromArgv(process.argv);
+    try {
+      await createWindow();
+    } catch (err) {
+      console.error(err);
+      dialog.showErrorBox('启动失败', String(err?.message || err));
+      app.quit();
+      return;
+    }
+    // pendingOpenFile stays put; the renderer pulls it in init()
+
+    app.on('activate', async () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        await createWindow();
+      }
+    });
+  });
+}
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {

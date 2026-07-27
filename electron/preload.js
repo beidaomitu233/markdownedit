@@ -5,6 +5,10 @@ contextBridge.exposeInMainWorld('desktop', {
   pickFolder: () => ipcRenderer.invoke('desktop:pickFolder'),
   getAppInfo: () => ipcRenderer.invoke('desktop:getAppInfo'),
   trashItem: (absPath) => ipcRenderer.invoke('desktop:trash', absPath),
+  showItemInFolder: (absPath) => ipcRenderer.invoke('desktop:showItemInFolder', absPath),
+  // A file named on the command line (double-clicked .md) waits in the main
+  // process until the renderer is far enough through init() to open it.
+  takePendingFile: () => ipcRenderer.invoke('desktop:takePendingFile'),
   saveAs: (opts) => ipcRenderer.invoke('desktop:saveAs', opts),
   exportPdf: (opts) => ipcRenderer.invoke('desktop:exportPdf', opts),
   exportDocx: (opts) => ipcRenderer.invoke('desktop:exportDocx', opts),
@@ -48,6 +52,13 @@ contextBridge.exposeInMainWorld('desktop', {
     const handler = (_event, folderPath) => callback(folderPath);
     ipcRenderer.on('desktop:open-folder', handler);
     return () => ipcRenderer.removeListener('desktop:open-folder', handler);
+  },
+  // Double-clicked .md, either at launch or handed over by a second instance
+  onOpenFile: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const handler = (_event, filePath) => callback(filePath);
+    ipcRenderer.on('desktop:open-file', handler);
+    return () => ipcRenderer.removeListener('desktop:open-file', handler);
   },
   onCommand: (callback) => {
     if (typeof callback !== 'function') return () => {};

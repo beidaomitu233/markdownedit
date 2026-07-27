@@ -686,6 +686,49 @@ app.delete('/api/file', async (req, res) => {
   }
 });
 
+/**
+ * Move a file or folder into another folder (tree drag & drop).
+ * body: { path, toDir }  — both workspace-relative; toDir '' is the root.
+ *
+ * Every refusal below is a case where fs.rename would either destroy data or
+ * corrupt the tree, and none of them is something the client can be trusted to
+ * have checked: a dragged folder must not be dropped inside itself (rename would
+ * fail or, on some filesystems, orphan the subtree), and an existing name at the
+ * destination must never be silently overwritten.
+ */
+app.post('/api/move', async (req, res) => {
+  try {
+    const { path: rel, toDir } = req.body || {};
+    if (typeof rel !== 'string' || !rel) return res.status(400).json({ error: 'path required' });
+    if (typeof toDir !== 'string') return res.status(400).json({ error: 'toDir required' });
+    const abs = resolveSafe(rel);
+    const destDir = resolveSafe(toDir === '' ? '.' : toDir);
+    const root = path.normalize(workspaceRoot);
+    if (abs === root) return res.status(400).json({ error: '不能移动工作区根目录' });
+
+    const srcStat = await fsp.stat(abs);
+    const destStat = await fsp.stat(destDir).catch(() => null);
+    if (!destStat || !destStat.isDirectory()) {
+      return res.status(400).json({ error: '目标不是文件夹' });
+    }
+    if (path.dirname(abs) === destDir) {
+      return res.json({ ok: true, path: toRel(abs), moved: false });
+    }
+    if (srcStat.isDirectory() && (destDir === abs || destDir.startsWith(abs + path.sep))) {
+      return res.status(400).json({ error: '不能把文件夹移动到它自己里面' });
+    }
+    const dest = path.join(destDir, path.basename(abs));
+    resolveSafe(dest);
+    if (await fsp.access(dest).then(() => true, () => false)) {
+      return res.status(409).json({ error: '目标文件夹里已经有同名文件' });
+    }
+    await fsp.rename(abs, dest);
+    res.json({ ok: true, path: toRel(dest), moved: true });
+  } catch (e) {
+    res.status(e.status || 500).json({ error: e.message });
+  }
+});
+
 app.post('/api/rename', async (req, res) => {
   try {
     const { path: rel, newName } = req.body || {};

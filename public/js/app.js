@@ -1079,6 +1079,36 @@
   }
 
   // ───────── Workspace / tree ─────────
+  /**
+   * Open a file given by absolute OS path — a double-clicked .md, or one handed
+   * over by a second instance. Its folder becomes the workspace when the file is
+   * not already inside the open one; every server path is resolved against that
+   * root, so there is no "loose file" mode to keep working.
+   */
+  async function openExternalFile(absPath) {
+    const norm = String(absPath || '').replace(/\\/g, '/');
+    if (!norm) return;
+    const cut = norm.lastIndexOf('/');
+    if (cut < 0) return;
+    const dir = norm.slice(0, cut) || '/';
+    const name = norm.slice(cut + 1);
+
+    const inside = (() => {
+      if (!state.workspace) return null;
+      const root = state.workspace.replace(/\\/g, '/').replace(/\/+$/, '');
+      if (norm === root) return null;
+      if (!norm.toLowerCase().startsWith(root.toLowerCase() + '/')) return null;
+      return norm.slice(root.length + 1);
+    })();
+
+    if (inside) {
+      await openFile(inside);
+      return;
+    }
+    await openWorkspace(dir);
+    await openFile(name);
+  }
+
   async function openWorkspace(folderPath) {
     const data = await api('/api/workspace/open', {
       method: 'POST',
@@ -1091,6 +1121,7 @@
       state.tree.filter((n) => n.type === 'dir').slice(0, 10).map((n) => n.path)
     );
     store.setItem('md-last-workspace', data.root);
+    rememberWorkspace(data.root);
     updateWorkspaceUI();
     renderTree();
     enableWorkspaceActions(true);
@@ -1234,6 +1265,7 @@
       e.preventDefault();
       showContextMenu(e.clientX, e.clientY, node);
     });
+    setupTreeDrag(row, node);
 
     wrap.appendChild(row);
     if (node.type === 'dir' && node.children) {
@@ -1243,6 +1275,127 @@
       wrap.appendChild(kids);
     }
     return wrap;
+  }
+
+  // ───────── Tree drag & drop (move files) ─────────
+  /**
+   * Dragging inside the tree moves the item on disk. Only the drop target is
+   * decided here; every rule about whether a move is legal (a folder into
+   * itself, a name collision, anything outside the workspace) is the server's
+   * call — see /api/move. The client cannot be the authority on that, and the
+   * feedback the user gets is the server's message.
+   */
+  let dragNode = null;
+
+  function dropTargetDir(node) {
+    if (!node) return null;
+    return node.type === 'dir' ? node.path : parentDir(node.path, false);
+  }
+
+  function setupTreeDrag(row, node) {
+    row.draggable = true;
+    row.addEventListener('dragstart', (e) => {
+      dragNode = node;
+      e.dataTransfer.effectAllowed = 'move';
+      // Some platforms cancel a drag that carries no data at all
+      e.dataTransfer.setData('text/plain', node.path);
+      row.classList.add('dragging');
+    });
+    row.addEventListener('dragend', () => {
+      row.classList.remove('dragging');
+      dragNode = null;
+      clearDropHighlight();
+    });
+    row.addEventListener('dragover', (e) => {
+      if (!dragNode || !canDropOn(node)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = 'move';
+      clearDropHighlight();
+      row.classList.add('drop-target');
+    });
+    row.addEventListener('dragleave', () => row.classList.remove('drop-target'));
+    row.addEventListener('drop', (e) => {
+      if (!dragNode || !canDropOn(node)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      clearDropHighlight();
+      moveNode(dragNode, dropTargetDir(node));
+      dragNode = null;
+    });
+  }
+
+  /**
+   * Cheap local rejections only — they exist to avoid drawing a drop highlight
+   * on something that is obviously wrong, not to police the move.
+   */
+  function canDropOn(target) {
+    if (!dragNode || !target) return false;
+    if (target.path === dragNode.path) return false;
+    const dir = dropTargetDir(target);
+    if (dir === parentDir(dragNode.path, false)) return false;
+    if (dragNode.type === 'dir' && (dir === dragNode.path || dir.startsWith(dragNode.path + '/'))) {
+      return false;
+    }
+    return true;
+  }
+
+  function clearDropHighlight() {
+    $$('.tree-item.drop-target', el.fileTree).forEach((n) => n.classList.remove('drop-target'));
+  }
+
+  /** Drop onto empty space in the tree = move to the workspace root */
+  function setupTreeRootDrop() {
+    const scroll = $('#tree-scroll');
+    if (!scroll) return;
+    scroll.addEventListener('dragover', (e) => {
+      if (!dragNode || e.target.closest('.tree-item')) return;
+      if (!parentDir(dragNode.path, false)) return; // already at the root
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      scroll.classList.add('drop-root');
+    });
+    scroll.addEventListener('dragleave', () => scroll.classList.remove('drop-root'));
+    scroll.addEventListener('drop', (e) => {
+      scroll.classList.remove('drop-root');
+      if (!dragNode || e.target.closest('.tree-item')) return;
+      e.preventDefault();
+      moveNode(dragNode, '');
+      dragNode = null;
+    });
+  }
+
+  async function moveNode(node, toDir) {
+    if (!node || toDir == null) return;
+    state.suppressFs = true;
+    try {
+      // Same ordering as renameNode: flush first, because rendered <img> srcs are
+      // absolute /api/raw URLs that get relativised against the document's
+      // directory — after the move that directory is a different one.
+      flushAllPanes();
+      const res = await api('/api/move', {
+        method: 'POST',
+        body: JSON.stringify({ path: node.path, toDir }),
+      });
+      if (res.moved === false) return;
+      await remapPaths(node.path, res.path);
+      if (toDir) state.expanded.add(toDir);
+      for (const pane of state.panes) {
+        if (!pane.activePath) continue;
+        const doc = state.docs.get(pane.activePath);
+        if (doc) initVditor(pane, doc.content);
+      }
+      await refreshTree();
+      renderAllTabs();
+      updateStatus();
+      showToast(`已移动到 ${toDir || '根目录'}`);
+    } catch (e) {
+      showToast(`移动失败：${e.message}`, 'error', 5000);
+    } finally {
+      setTimeout(() => {
+        state.suppressFs = false;
+      }, 400);
+    }
   }
 
   function toggleExpand(path) {
@@ -3696,6 +3849,63 @@
     }
   }
 
+  /**
+   * Rewrite every piece of state keyed by path after a rename or a move,
+   * including the children of a renamed / moved directory — that omission was
+   * P0-7, where a later save recreated the old directory tree.
+   *
+   * Crash drafts are keyed by path too, and the ones that matter most belong to
+   * files that are NOT open (that is the whole point of a crash draft), so they
+   * are migrated by key prefix rather than through state.docs.
+   */
+  async function remapPaths(oldPath, newPath) {
+    const moved = (p) =>
+      p === oldPath
+        ? newPath
+        : p.startsWith(oldPath + '/')
+          ? newPath + p.slice(oldPath.length)
+          : null;
+
+    for (const key of [...state.docs.keys()]) {
+      const np = moved(key);
+      if (!np) continue;
+      const doc = state.docs.get(key);
+      state.docs.delete(key);
+      doc.path = np;
+      doc.name = np.includes('/') ? np.slice(np.lastIndexOf('/') + 1) : np;
+      state.docs.set(np, doc);
+    }
+    for (const pane of state.panes) {
+      pane.tabs = pane.tabs.map((t) => moved(t) || t);
+      if (pane.activePath) pane.activePath = moved(pane.activePath) || pane.activePath;
+    }
+    for (const map of [state.scroll, state.caret]) {
+      for (const key of [...map.keys()]) {
+        const np = moved(key);
+        if (!np) continue;
+        map.set(np, map.get(key));
+        map.delete(key);
+      }
+    }
+    for (const key of [...state.expanded]) {
+      const np = moved(key);
+      if (np) {
+        state.expanded.delete(key);
+        state.expanded.add(np);
+      }
+    }
+
+    const prefix = `md-draft:${state.workspace || ''}:`;
+    for (const rec of await listDrafts()) {
+      if (!rec.key || !rec.key.startsWith(prefix)) continue;
+      const np = moved(rec.key.slice(prefix.length));
+      if (!np) continue;
+      const { key, ...record } = rec;
+      clearDraftRaw(key);
+      writeDraftRaw(prefix + np, record);
+    }
+  }
+
   async function renameNode(node) {
     const newName = await promptName('重命名', node.name);
     if (!newName || newName === node.name) return;
@@ -3712,58 +3922,12 @@
         method: 'POST',
         body: JSON.stringify({ path: node.path, newName }),
       });
-      // rewrite ALL state keyed by path — including children of a renamed dir
-      const remap = (oldPath, newPath) => {
-        const moved = (p) =>
-          p === oldPath
-            ? newPath
-            : p.startsWith(oldPath + '/')
-              ? newPath + p.slice(oldPath.length)
-              : null;
-        for (const key of [...state.docs.keys()]) {
-          const np = moved(key);
-          if (!np) continue;
-          const doc = state.docs.get(key);
-          state.docs.delete(key);
-          doc.path = np;
-          doc.name = np.includes('/') ? np.slice(np.lastIndexOf('/') + 1) : np;
-          state.docs.set(np, doc);
-        }
-        for (const pane of state.panes) {
-          pane.tabs = pane.tabs.map((t) => moved(t) || t);
-          if (pane.activePath) pane.activePath = moved(pane.activePath) || pane.activePath;
-        }
-        for (const key of [...state.expanded]) {
-          const np = moved(key);
-          if (np) {
-            state.expanded.delete(key);
-            state.expanded.add(np);
-          }
-        }
-      };
       const affected = state.panes.filter(
         (p) =>
           p.activePath &&
           (p.activePath === node.path || p.activePath.startsWith(node.path + '/'))
       );
-      remap(node.path, res.path);
-
-      // Drafts are keyed by path too, and the ones that matter most belong to
-      // files that are NOT open (crash leftovers) — migrate them by key prefix.
-      const prefix = `md-draft:${state.workspace || ''}:`;
-      for (const rec of await listDrafts()) {
-        if (!rec.key || !rec.key.startsWith(prefix)) continue;
-        const oldRel = rec.key.slice(prefix.length);
-        const np = (() => {
-          if (oldRel === node.path) return res.path;
-          if (oldRel.startsWith(node.path + '/')) return res.path + oldRel.slice(node.path.length);
-          return null;
-        })();
-        if (!np) continue;
-        const { key, ...record } = rec;
-        clearDraftRaw(key);
-        writeDraftRaw(prefix + np, record);
-      }
+      await remapPaths(node.path, res.path);
 
       // Rebuild editors for moved docs so image srcs resolve against the new dir
       for (const pane of affected) {
@@ -3847,6 +4011,127 @@
       setTimeout(() => {
         state.suppressFs = false;
       }, 400);
+    }
+  }
+
+  /** Workspace-relative path → OS path, using the separator of the host */
+  function absPathOf(relPath) {
+    if (!state.workspace) return relPath;
+    const root = state.workspace.replace(/[\\/]+$/, '');
+    const sep = root.includes('\\') ? '\\' : '/';
+    const tail = String(relPath || '').split('/').filter(Boolean).join(sep);
+    return tail ? `${root}${sep}${tail}` : root;
+  }
+
+  async function copyText(text, label) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.cssText = 'position:fixed;left:-9999px;top:0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+      showToast(`已复制${label}：${text}`);
+    } catch (e) {
+      showToast(`复制失败：${e.message}`, 'error');
+    }
+  }
+
+  function copyPath(node, kind) {
+    if (kind === 'relative') return copyText(node.path, '相对路径');
+    return copyText(absPathOf(node.path), '路径');
+  }
+
+  async function revealNode(node) {
+    if (!isDesktopApp() || typeof window.desktop.showItemInFolder !== 'function') {
+      showToast('该功能需要在桌面版中使用', 'warn');
+      return;
+    }
+    try {
+      await window.desktop.showItemInFolder(absPathOf(node.path));
+    } catch (e) {
+      showToast(`打不开所在位置：${e.message}`, 'error');
+    }
+  }
+
+  // ── Recent workspaces ──
+  const RECENT_KEY = 'md-recent-workspaces';
+  const RECENT_MAX = 8;
+
+  /** Last path segment of a workspace root, for a short label */
+  function workspaceLabelOf(root) {
+    return (
+      String(root || '')
+        .replace(/[\\/]+$/, '')
+        .split(/[\\/]/)
+        .pop() || String(root || '')
+    );
+  }
+
+  function readRecentWorkspaces() {
+    try {
+      const raw = store.getItem(RECENT_KEY);
+      const list = raw ? JSON.parse(raw) : [];
+      return Array.isArray(list) ? list.filter((p) => typeof p === 'string' && p) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /** Most recent first, no duplicates, capped */
+  function rememberWorkspace(root) {
+    if (!root) return;
+    const list = [root, ...readRecentWorkspaces().filter((p) => p !== root)].slice(0, RECENT_MAX);
+    store.setItem(RECENT_KEY, JSON.stringify(list));
+    renderRecentWorkspaces();
+  }
+
+  function forgetWorkspace(root) {
+    store.setItem(RECENT_KEY, JSON.stringify(readRecentWorkspaces().filter((p) => p !== root)));
+    renderRecentWorkspaces();
+  }
+
+  function renderRecentWorkspaces() {
+    const host = $('#recent-list');
+    if (!host) return;
+    const list = readRecentWorkspaces();
+    host.innerHTML = '';
+    const wrap = $('#recent-wrap');
+    if (wrap) wrap.hidden = !list.length;
+    for (const root of list) {
+      const row = document.createElement('div');
+      row.className = 'recent-item';
+      const open = document.createElement('button');
+      open.type = 'button';
+      open.className = 'recent-open';
+      const name = workspaceLabelOf(root);
+      const strong = document.createElement('span');
+      strong.className = 'recent-name';
+      strong.textContent = name;
+      const dim = document.createElement('span');
+      dim.className = 'recent-path';
+      dim.textContent = root;
+      open.appendChild(strong);
+      open.appendChild(dim);
+      open.title = root;
+      open.addEventListener('click', () => confirmOpenFolder(root));
+      const drop = document.createElement('button');
+      drop.type = 'button';
+      drop.className = 'recent-forget';
+      drop.title = '从列表中移除';
+      drop.textContent = '×';
+      drop.addEventListener('click', (e) => {
+        e.stopPropagation();
+        forgetWorkspace(root);
+      });
+      row.appendChild(open);
+      row.appendChild(drop);
+      host.appendChild(row);
     }
   }
 
@@ -5542,6 +5827,23 @@
     },
   ];
 
+  /**
+   * The static list plus one entry per recently opened folder. Built at open
+   * time rather than baked in, so the recent list is reachable from anywhere and
+   * not just from the welcome screen.
+   */
+  function paletteCommands() {
+    const recent = readRecentWorkspaces()
+      .filter((root) => root !== state.workspace)
+      .map((root) => ({
+        id: `recent ${root}`,
+        title: `打开最近的文件夹：${workspaceLabelOf(root)}`,
+        hint: root,
+        run: () => confirmOpenFolder(root),
+      }));
+    return [...COMMANDS, ...recent];
+  }
+
   const palette = { items: [], index: 0, open: false };
 
   function renderPalette() {
@@ -5576,12 +5878,14 @@
 
   function updatePalette() {
     const q = (el.paletteInput?.value || '').trim();
+    const all = paletteCommands();
     palette.items = q
-      ? COMMANDS.map((cmd) => ({ cmd, s: fuzzyScore(cmd.title + ' ' + cmd.id, q) }))
+      ? all
+          .map((cmd) => ({ cmd, s: fuzzyScore(cmd.title + ' ' + cmd.id, q) }))
           .filter((x) => x.s >= 0)
           .sort((a, b) => b.s - a.s)
           .map((x) => x.cmd)
-      : COMMANDS.slice();
+      : all;
     palette.index = 0;
     renderPalette();
   }
@@ -5713,6 +6017,9 @@
       if (action === 'open-side' && node.type === 'file') await openFile(node.path, { side: true });
       if (action === 'new-file') await createFile(base);
       if (action === 'new-folder') await createFolder(base);
+      if (action === 'copy-path') await copyPath(node, 'absolute');
+      if (action === 'copy-rel-path') await copyPath(node, 'relative');
+      if (action === 'reveal') await revealNode(node);
       if (action === 'rename') await renameNode(node);
       if (action === 'delete') await deleteNode(node);
     });
@@ -5932,6 +6239,8 @@
     applyChromeVisibility();
 
     setupSidebarResizer();
+    setupTreeRootDrop();
+    renderRecentWorkspaces();
     setupOutlineHover();
     setupWindowControls();
     setupFormatting();
@@ -5958,6 +6267,13 @@
               showToast(`打开文件夹失败：${e.message}`, 'error', 5000)
             );
           }
+        });
+      }
+      if (typeof window.desktop.onOpenFile === 'function') {
+        window.desktop.onOpenFile((absPath) => {
+          openExternalFile(absPath).catch((e) =>
+            showToast(`打不开这个文件：${e.message}`, 'error', 6000)
+          );
         });
       }
       if (typeof window.desktop.onCommand === 'function') {
@@ -6025,12 +6341,26 @@
     el.panes.hidden = true;
     updateOutline();
 
-    const last = store.getItem('md-last-workspace');
-    if (last) {
+    // A double-clicked .md wins over "reopen the last workspace": it is what the
+    // user just asked for. Claimed rather than pushed — see takePendingFile.
+    let pendingFile = null;
+    if (isDesktopApp() && typeof window.desktop.takePendingFile === 'function') {
+      pendingFile = await window.desktop.takePendingFile().catch(() => null);
+    }
+    if (pendingFile) {
       try {
-        await openWorkspace(last);
-      } catch {
-        /* ignore */
+        await openExternalFile(pendingFile);
+      } catch (e) {
+        showToast(`打不开 ${pendingFile}：${e.message}`, 'error', 6000);
+      }
+    } else {
+      const last = store.getItem('md-last-workspace');
+      if (last) {
+        try {
+          await openWorkspace(last);
+        } catch {
+          /* ignore */
+        }
       }
     }
 

@@ -86,6 +86,11 @@
           <div class="welcome" id="welcome">
             <p class="welcome-quiet">打开文件夹开始写作</p>
             <p class="welcome-keys"><kbd>Ctrl</kbd>+<kbd>O</kbd> 打开 · <kbd>Ctrl</kbd>+<kbd>B</kbd> 文件 · <kbd>Ctrl</kbd>+<kbd>S</kbd> 保存</p>
+            <!-- Recently opened workspaces; hidden until there is at least one -->
+            <div class="recent-wrap" id="recent-wrap" hidden>
+              <div class="recent-title">最近打开</div>
+              <div class="recent-list" id="recent-list"></div>
+            </div>
           </div>
           <div class="panes" id="panes" hidden></div>
         </div>
@@ -345,6 +350,10 @@
     <div class="menu-sep"></div>
     <button type="button" data-action="new-file">新建文件</button>
     <button type="button" data-action="new-folder">新建文件夹</button>
+    <div class="menu-sep"></div>
+    <button type="button" data-action="copy-path">复制路径</button>
+    <button type="button" data-action="copy-rel-path">复制相对路径</button>
+    <button type="button" data-action="reveal">在资源管理器中显示</button>
     <div class="menu-sep"></div>
     <button type="button" data-action="rename">重命名</button>
     <button type="button" data-action="delete" class="danger">删除</button>

@@ -273,6 +273,93 @@ test('/api/raw on a directory → 400', async () => {
   assert.equal(res.status, 400);
 });
 
+const exists = (p) => fsp.access(p).then(
+  () => true,
+  () => false
+);
+
+// ───────── /api/move: tree drag & drop ─────────
+/*
+ * The client only decides *where* a drop landed; every rule about whether the
+ * move is legal has to be enforced here, because each refusal below is a case
+ * where a bare fs.rename would lose data or wreck the tree.
+ */
+
+test('/api/move moves a file into a folder', async () => {
+  await fsp.mkdir(path.join(workspace, 'box'), { recursive: true });
+  await fsp.writeFile(path.join(workspace, 'movable.md'), '# m\n', 'utf8');
+  const res = await request('/api/move', {
+    method: 'POST',
+    token,
+    body: { path: 'movable.md', toDir: 'box' },
+  });
+  assert.equal(res.status, 200, res.text);
+  assert.equal(res.json.path, 'box/movable.md');
+  assert.equal(await fsp.readFile(path.join(workspace, 'box', 'movable.md'), 'utf8'), '# m\n');
+  assert.equal(await exists(path.join(workspace, 'movable.md')), false);
+});
+
+test('/api/move back to the workspace root', async () => {
+  const res = await request('/api/move', {
+    method: 'POST',
+    token,
+    body: { path: 'box/movable.md', toDir: '' },
+  });
+  assert.equal(res.status, 200, res.text);
+  assert.equal(res.json.path, 'movable.md');
+});
+
+test('/api/move into the same folder is a no-op, not an error', async () => {
+  const res = await request('/api/move', {
+    method: 'POST',
+    token,
+    body: { path: 'movable.md', toDir: '' },
+  });
+  assert.equal(res.status, 200, res.text);
+  assert.equal(res.json.moved, false);
+});
+
+test('/api/move refuses to overwrite an existing name', async () => {
+  await fsp.writeFile(path.join(workspace, 'box', 'movable.md'), 'keep me\n', 'utf8');
+  const res = await request('/api/move', {
+    method: 'POST',
+    token,
+    body: { path: 'movable.md', toDir: 'box' },
+  });
+  assert.equal(res.status, 409);
+  // both files still there, neither clobbered
+  assert.equal(await fsp.readFile(path.join(workspace, 'box', 'movable.md'), 'utf8'), 'keep me\n');
+  assert.equal(await exists(path.join(workspace, 'movable.md')), true);
+});
+
+test('/api/move refuses to put a folder inside itself', async () => {
+  await fsp.mkdir(path.join(workspace, 'outer', 'inner'), { recursive: true });
+  for (const toDir of ['outer', 'outer/inner']) {
+    const res = await request('/api/move', { method: 'POST', token, body: { path: 'outer', toDir } });
+    assert.equal(res.status, 400, `${toDir} → ${res.text}`);
+    assert.equal(await exists(path.join(workspace, 'outer', 'inner')), true);
+  }
+});
+
+test('/api/move cannot escape the workspace', async () => {
+  for (const body of [
+    { path: 'movable.md', toDir: '..' },
+    { path: '../secret.md', toDir: '' },
+  ]) {
+    const res = await request('/api/move', { method: 'POST', token, body });
+    assert.equal(res.status, 403, res.text);
+  }
+});
+
+test('/api/move refuses a non-folder destination', async () => {
+  const res = await request('/api/move', {
+    method: 'POST',
+    token,
+    body: { path: 'movable.md', toDir: 'box/movable.md' },
+  });
+  assert.equal(res.status, 400);
+});
+
 // ───────── /api/upload: where pasted images land ─────────
 /*
  * The rule comes from a client setting, so the server has to be the thing that

@@ -361,6 +361,78 @@ body:not(.is-electron) .win-controls { display: none !important; }
 }
 .tree-children.collapsed { display: none; }
 
+/* Drag to move: the dragged row fades, the destination folder is outlined */
+.tree-item.dragging { opacity: 0.45; }
+.tree-item.drop-target {
+  background: color-mix(in srgb, var(--fg-accent) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg-accent) 55%, transparent);
+}
+/* Empty space in the tree = the workspace root */
+.tree-scroll.drop-root {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--fg-accent) 40%, transparent);
+  border-radius: 8px;
+}
+
+/* ─── Recently opened workspaces (welcome screen) ─── */
+.recent-wrap {
+  margin-top: 26px;
+  width: min(420px, 70vw);
+}
+.recent-wrap[hidden] { display: none !important; }
+.recent-title {
+  margin-bottom: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--fg-muted);
+}
+.recent-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 6px;
+}
+.recent-item:hover { background: var(--bg-hover); }
+.recent-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 7px 10px;
+  text-align: left;
+  border-radius: 6px;
+}
+.recent-name {
+  flex: 0 0 auto;
+  font-size: 13.5px;
+  color: var(--fg);
+}
+.recent-path {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl; /* keep the tail of a long path visible */
+  text-align: left;
+}
+.recent-forget {
+  width: 22px;
+  height: 22px;
+  margin-right: 6px;
+  border-radius: 4px;
+  color: var(--fg-muted);
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0;
+}
+.recent-item:hover .recent-forget { opacity: 1; }
+.recent-forget:hover { background: var(--bg-active); color: var(--fg); }
+
 /* Dark titlebar aligns with sidebar gradient start */
 [data-theme="dark"] .titlebar {
   background: var(--bg-sidebar-from, #241f1c);
