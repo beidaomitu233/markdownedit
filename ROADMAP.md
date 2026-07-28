@@ -200,7 +200,11 @@
   `scripts/**` 补上 Node globals、`scanText` 的 `var`（要被 stringify 后丢进 vm，故意如此）就地标注。
   期间 eslint 抓出一个真 bug：`closePane()` 调了不存在的 `loadIntoVditor`，关闭分栏必抛 ReferenceError，
   后面的大纲 / 状态栏 / 文件树刷新全被跳过。
-- [ ] `app.js`（~2000 行单文件）拆模块：tree / panes / editor / search / outline / settings
+- [ ] `app.js` 拆模块：tree / panes / editor / search / outline / settings / history。
+  **这条现在是清单上最贵的技术债**：条目原本写的是"~2000 行"，实际已经 6680 行 / 234KB，
+  一个没有模块系统的 IIFE（无打包器，`<script>` 直接引入）。拆分意味着要引入 esbuild 或改 ES module +
+  相应调整 CSP 与离线打包方式，属于 v2.0 与"编辑内核评估"一起做的事，不适合夹在功能批次里顺手改——
+  它会让每一个功能改动的 diff 都变得无法审阅。
 - [x] **错误落盘**（`electron/logger.js` → `userData/logs/main.log`，1MB 轮转保留 2 份）。
   **没有引入 electron-log**：真正需要的只是"追加一行、按大小轮转、接住进程级 handler"，
   这就是那一个文件的全部内容；本仓库其余部分（不用 CDN、自己写 docx 导出）也是同一个取舍。
