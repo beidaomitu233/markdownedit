@@ -227,14 +227,22 @@ async function connect() {
  * crash drafts are written to app.getPath('userData'), and a test run must not
  * be able to overwrite the real ones.
  */
-async function launchApp({ userDataDir, args = [], onExit } = {}) {
-  const electron = require('electron');
-  const bin = typeof electron === 'string' ? electron : String(electron);
-  if (!fs.existsSync(bin)) throw new Error(`electron binary not found at ${bin}`);
+async function launchApp({ userDataDir, args = [], onExit, bin: customBin } = {}) {
+  // A packaged .exe is its own binary and takes no app-directory argument; the
+  // dev path runs `electron .` from the repo. Everything else is identical, which
+  // is what makes it worth testing the packaged build with the same harness.
+  let bin = customBin;
+  let leading = [];
+  if (!bin) {
+    const electron = require('electron');
+    bin = typeof electron === 'string' ? electron : String(electron);
+    leading = ['.'];
+  }
+  if (!fs.existsSync(bin)) throw new Error(`binary not found at ${bin}`);
   const dataDir = userDataDir || (await fsp.mkdtemp(path.join(os.tmpdir(), 'md-cdp-')));
   const child = spawn(
     bin,
-    ['.', `--remote-debugging-port=${DEBUG_PORT}`, `--user-data-dir=${dataDir}`, ...args],
+    [...leading, `--remote-debugging-port=${DEBUG_PORT}`, `--user-data-dir=${dataDir}`, ...args],
     { cwd: path.join(__dirname, '..'), stdio: ['ignore', 'pipe', 'pipe'] }
   );
   let log = '';

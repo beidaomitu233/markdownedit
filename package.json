@@ -15,6 +15,7 @@
     "dist:portable": "electron-builder --win portable",
     "test": "node --test test/",
     "check:ui": "node scripts/ui-check.js",
+    "smoke:pack": "node scripts/packaged-smoke.js",
     "make:icon": "node scripts/make-icon.js",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",

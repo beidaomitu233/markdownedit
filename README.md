@@ -97,14 +97,45 @@ npm run electron
 ## 打包
 
 ```powershell
+npm run make:icon      # 从代码生成 build/icon.ico + icon.png（已提交，改了图形才需要重跑）
 npm run pack           # 只出免安装目录，用来快速验证打包结果
+npm run smoke:pack     # 用 CDP 冒烟验证刚打出来的包（见下）
 npm run dist           # NSIS 安装包 + 便携版
 npm run dist:portable  # 只出便携版
 ```
 
-产物在 `release/`。打包清单见 `package.json` 的 `build.files`：只带 `electron/`、`server/`、`public/`、`package.json`，`samples/` 和 sourcemap 被排除。
+产物在 `release/`（已被 gitignore）：
 
-注意：虽然开了 `asar`，Vditor 是从 `node_modules/vditor` 目录直接服务出去的，所以生产依赖会一并打进 asar。
+| 文件 | 说明 |
+| --- | --- |
+| `Markdown本地编辑器-1.1.0-x64.exe` | NSIS 安装包，约 84MB。非一键、可改安装目录、装到当前用户（不要求管理员）、建桌面与开始菜单快捷方式、注册 `.md`/`.markdown`/`.mdx` 关联 |
+| `Markdown本地编辑器-1.1.0-portable.exe` | 便携版，约 84MB，解压到临时目录后运行，不写注册表、不注册文件关联 |
+| `release/win-unpacked/` | `--dir` 的免安装目录，冒烟验证用 |
+
+打包清单见 `package.json` 的 `build.files`：只带 `electron/`、`server/`、`public/`、`package.json`，`samples/` 和 sourcemap 被排除。
+虽然开了 `asar`，Vditor 是从 `node_modules/vditor` 目录直接服务出去的，所以生产依赖会一并打进 asar。
+
+**没有代码签名**：`no signing info identified, signing is skipped`。首次运行 Windows SmartScreen 会拦一次（"更多信息 → 仍要运行"）。
+自动更新也因此没做——见 ROADMAP 里 electron-updater 那条。
+
+### 打包后必须单独验证
+
+`npm run check:ui` 跑的是 `electron .`（工作树），**验证不到只在打包后才会坏的东西**：从 `app.asar` 里服务静态资源、
+CSP 的 sha256 是从归档内的文件算出来的、`app.isPackaged` 为真时 argv 的切法不同、userData 路径。
+`npm run smoke:pack` 直接驱动 `release/win-unpacked` 里的 exe 补上这一段（8 项）：
+
+- 应用启动并服务出自己的页面（127.0.0.1 随机端口）
+- Vditor 主包 + 图标雪碧图 + highlight.js 样式都能从 asar 里读出来（图标雪碧图缺失即说明 CSP 哈希没对上）
+- 命令行参数传进来的 `.md` 能打开，且工作区是它所在文件夹
+- KaTeX / Mermaid / 表格真的渲染出来了
+- 打字、Ctrl+S、磁盘内容核对
+- 第二次启动把文件交接给已在运行的窗口（单实例锁）
+- `prefs.json` / `window.json` / `logs/main.log` 落在 userData，且日志里记着 `packaged=true`
+- 渲染进程没有未捕获异常
+
+文件关联的注册代码没法在不真装一遍的前提下端到端验证（会写 HKCU 和快捷方式），
+但生成的 NSIS 脚本可以直接读：`npx electron-builder --win nsis` 之后，`release/builder-debug.yml` 里能看到
+`APP_ASSOCIATE "md" … "$appExe $\"%1$\""`——把文件路径作为参数传给 exe，正是 `fileFromArgv` 读的那条路径。
 
 ---
 
