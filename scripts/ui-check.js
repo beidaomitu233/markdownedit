@@ -1178,6 +1178,47 @@ async function checkErrorLog() {
 }
 
 async function checkTreeFileOps() {
+  await check('tree: a collapsed folder costs no DOM until it is opened', async () => {
+    // Top-level folders start open (openWorkspace expands the first few), so
+    // close it and check the children actually left the document.
+    const clickBox = `
+      const rows = [...document.querySelectorAll('#file-tree .tree-item')];
+      const box = rows.find((r) => r.querySelector('.tree-name').textContent.trim() === 'box');
+      if (!box) throw new Error('no box folder in the tree');
+      box.click();
+      return true;
+    `;
+    const rowsNow = `[...document.querySelectorAll('#file-tree .tree-item')]`;
+    const open = await client.evaluate(`return ${rowsNow}.length;`);
+
+    await client.evaluate(clickBox);
+    const collapsed = await client.waitFor(
+      `(() => {
+        const rows = ${rowsNow};
+        const box = rows.find((r) => r.querySelector('.tree-name').textContent.trim() === 'box');
+        const wrap = box.closest('.tree-node');
+        const hasKeep = rows.some((r) => r.querySelector('.tree-name').textContent.trim() === 'keep.md');
+        // no container at all, not merely a hidden one
+        return !wrap.querySelector('.tree-children') && !hasKeep ? rows.length : null;
+      })()`,
+      5000,
+      'a closed folder leaves no children in the DOM'
+    );
+
+    await client.evaluate(clickBox);
+    const reopened = await client.waitFor(
+      `(() => {
+        const rows = ${rowsNow};
+        return rows.some((r) => r.querySelector('.tree-name').textContent.trim() === 'keep.md')
+          ? rows.length
+          : null;
+      })()`,
+      5000,
+      'opening it again renders the children'
+    );
+    return `${open} rows open → ${collapsed} collapsed → ${reopened} reopened`;
+  });
+
   await check('tree: dragging a file onto a folder moves it on disk', async () => {
     // Open it first: the point of the check is that the open tab follows the
     // file, otherwise the next Ctrl+S writes to a path that no longer exists.

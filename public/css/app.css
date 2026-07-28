@@ -409,7 +409,8 @@ body:not(.is-electron) .win-controls { display: none !important; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.tree-children.collapsed { display: none; }
+/* A collapsed folder has no children in the DOM at all — see renderNode — so
+   there is nothing here to hide. */
 
 /* Drag to move: the dragged row fades, the destination folder is outlined */
 .tree-item.dragging { opacity: 0.45; }

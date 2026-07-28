@@ -1407,9 +1407,12 @@
     setupTreeDrag(row, node);
 
     wrap.appendChild(row);
-    if (node.type === 'dir' && node.children) {
+    // Children are built only while the folder is open. Rendering them anyway
+    // and hiding them with CSS meant a workspace paid for every file it has on
+    // every tree render, however little of it was on screen.
+    if (node.type === 'dir' && node.children && state.expanded.has(node.path)) {
       const kids = document.createElement('div');
-      kids.className = 'tree-children' + (state.expanded.has(node.path) ? '' : ' collapsed');
+      kids.className = 'tree-children';
       for (const child of node.children) kids.appendChild(renderNode(child, depth + 1));
       wrap.appendChild(kids);
     }
