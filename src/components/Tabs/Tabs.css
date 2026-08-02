@@ -1,0 +1,74 @@
+.tabs-bar {
+  display: flex;
+  background: #252526;
+  border-bottom: 1px solid #1e1e1e;
+  overflow-x: auto;
+  overflow-y: hidden;
+  flex-shrink: 0;
+}
+
+.tabs-bar::-webkit-scrollbar {
+  height: 3px;
+}
+
+.tabs-bar::-webkit-scrollbar-thumb {
+  background: #424242;
+}
+
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  font-size: 12px;
+  color: #969696;
+  cursor: pointer;
+  border-right: 1px solid #1e1e1e;
+  white-space: nowrap;
+  min-width: 0;
+  max-width: 160px;
+}
+
+.tab:hover {
+  background: #2d2d2d;
+}
+
+.tab.active {
+  background: #1e1e1e;
+  color: #fff;
+  border-top: 1px solid #007acc;
+}
+
+.tab-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tab-dirty {
+  color: #e8ab53;
+  margin-right: 4px;
+  font-size: 10px;
+}
+
+.tab-close {
+  background: none;
+  border: none;
+  color: #969696;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
+  border-radius: 3px;
+  opacity: 0;
+  transition: opacity 0.1s;
+}
+
+.tab:hover .tab-close,
+.tab.active .tab-close {
+  opacity: 1;
+}
+
+.tab-close:hover {
+  background: #424242;
+  color: #fff;
+}
