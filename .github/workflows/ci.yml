@@ -20,11 +20,12 @@ jobs:
   validate:
     runs-on: windows-latest
     steps:
-      - name: Checkout
+      - name: Checkout feature branch
         uses: actions/checkout@v4
+        with:
+          ref: feature/desktop-file-workflow
 
       - name: Apply pending TypeScript narrowing fix
-        if: github.event_name == 'push' && github.ref == 'refs/heads/feature/desktop-file-workflow'
         shell: python
         run: |
           from pathlib import Path
@@ -61,7 +62,6 @@ jobs:
               settings.write_text(text.replace(old, new, 1), encoding="utf-8")
 
       - name: Commit pending TypeScript narrowing fix
-        if: github.event_name == 'push' && github.ref == 'refs/heads/feature/desktop-file-workflow'
         shell: bash
         run: |
           set -euo pipefail
