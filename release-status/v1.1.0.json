@@ -1,0 +1,22 @@
+{
+  "tag_name": "v1.1.0",
+  "name": "MarkdownEdit v1.1.0",
+  "html_url": "https://github.com/beidaomitu233/markdownedit/releases/tag/v1.1.0",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-08-04T06:13:28Z",
+  "assets": [
+    {
+      "name": "MarkdownEdit_1.1.0_x64-setup.exe",
+      "size": 3426178,
+      "content_type": "application/zip",
+      "browser_download_url": "https://github.com/beidaomitu233/markdownedit/releases/download/v1.1.0/MarkdownEdit_1.1.0_x64-setup.exe"
+    },
+    {
+      "name": "MarkdownEdit_1.1.0_x64_en-US.msi",
+      "size": 5165056,
+      "content_type": "application/zip",
+      "browser_download_url": "https://github.com/beidaomitu233/markdownedit/releases/download/v1.1.0/MarkdownEdit_1.1.0_x64_en-US.msi"
+    }
+  ]
+}
