@@ -433,13 +433,14 @@ export default function App() {
         setDraggingFiles(false);
         return;
       }
-      if (event.payload.type !== "drop") return;
+      const payload = event.payload;
+      if (payload.type !== "drop") return;
 
       setDraggingFiles(false);
       void (async () => {
         const files: string[] = [];
         let folder: string | null = null;
-        for (const path of event.payload.paths) {
+        for (const path of payload.paths) {
           try {
             const info = await getPathInfo(path);
             if (info.is_dir && !folder) folder = path;

@@ -218,7 +218,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         <div className="update-actions">
           {(phase === "idle" || phase === "latest" || phase === "error") && (
             <button className="settings-button primary" type="button" onClick={() => void handleCheckUpdate()}>
-              {phase === "checking" ? "检查中…" : "检查更新"}
+              检查更新
             </button>
           )}
           {phase === "checking" && (
