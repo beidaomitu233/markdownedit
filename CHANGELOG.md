@@ -4,6 +4,8 @@ All notable changes to MarkdownEdit are documented in this file.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-08-04
+
 ### Added
 
 - Open and edit a single file without selecting a folder.
