@@ -1,0 +1,34 @@
+diff --git a/src/App.tsx b/src/App.tsx
+index 2b967da..4f9d61c 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -433,13 +433,14 @@ export default function App() {
+         setDraggingFiles(false);
+         return;
+       }
+-      if (event.payload.type !== "drop") return;
++      const payload = event.payload;
++      if (payload.type !== "drop") return;
+ 
+       setDraggingFiles(false);
+       void (async () => {
+         const files: string[] = [];
+         let folder: string | null = null;
+-        for (const path of event.payload.paths) {
++        for (const path of payload.paths) {
+           try {
+             const info = await getPathInfo(path);
+             if (info.is_dir && !folder) folder = path;
+diff --git a/src/components/Settings/SettingsPanel.tsx b/src/components/Settings/SettingsPanel.tsx
+index 677beb2..0893c90 100644
+--- a/src/components/Settings/SettingsPanel.tsx
++++ b/src/components/Settings/SettingsPanel.tsx
+@@ -218,7 +218,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
+         <div className="update-actions">
+           {(phase === "idle" || phase === "latest" || phase === "error") && (
+             <button className="settings-button primary" type="button" onClick={() => void handleCheckUpdate()}>
+-              {phase === "checking" ? "检查中…" : "检查更新"}
++              检查更新
+             </button>
+           )}
+           {phase === "checking" && (
