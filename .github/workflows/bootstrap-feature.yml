@@ -26,7 +26,8 @@ jobs:
           set -euo pipefail
           cat .bootstrap/payload.part.* | base64 --decode > /tmp/markdownedit-feature.tar.gz
           tar -xzf /tmp/markdownedit-feature.tar.gz -C .
-          rm -rf .bootstrap .github/workflows/bootstrap-feature.yml
+          git checkout -- .github/workflows
+          rm -rf .bootstrap
 
       - name: Commit reconstructed feature
         shell: bash
@@ -38,4 +39,4 @@ jobs:
           git commit -m "feat: add desktop file workflow and updater"
           git push origin HEAD:feature/desktop-file-workflow
 
-# This temporary workflow removes itself after applying the feature payload.
+# This temporary workflow is removed after the feature payload is applied.
