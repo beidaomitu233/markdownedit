@@ -3,11 +3,17 @@ name: Release
 on:
   workflow_dispatch:
   push:
+    branches:
+      - main
     tags:
       - "v*"
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   publish-windows:
@@ -15,35 +21,105 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release metadata
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          tag="v${version}"
+
+          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" != "${tag}" ]]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match package version ${version}." >&2
+            exit 1
+          fi
+
+          should_publish=true
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF_TYPE}" == "branch" && "${GITHUB_RUN_ATTEMPT}" == "1" ]]; then
+            if gh release view "${tag}" >/dev/null 2>&1; then
+              should_publish=false
+              echo "Release ${tag} already exists; skipping duplicate publication."
+            fi
+          fi
+
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+          echo "should_publish=${should_publish}" >> "${GITHUB_OUTPUT}"
 
       - name: Setup Node.js
+        if: steps.release.outputs.should_publish == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: npm
 
       - name: Install Rust
+        if: steps.release.outputs.should_publish == 'true'
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Rust
+        if: steps.release.outputs.should_publish == 'true'
         uses: swatinem/rust-cache@v2
         with:
           workspaces: ./src-tauri -> target
 
       - name: Install frontend dependencies
+        if: steps.release.outputs.should_publish == 'true'
         run: npm ci
 
-      - name: Build and publish signed release
+      - name: Configure updater signing or installer-only fallback
+        if: steps.release.outputs.should_publish == 'true'
+        id: signing
+        shell: pwsh
+        env:
+          SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          UPDATER_PUBLIC_KEY: ${{ vars.MARKDOWNEDIT_UPDATER_PUBLIC_KEY }}
+        run: |
+          $hasPrivateKey = -not [string]::IsNullOrWhiteSpace($env:SIGNING_PRIVATE_KEY)
+          $hasPublicKey = -not [string]::IsNullOrWhiteSpace($env:UPDATER_PUBLIC_KEY)
+
+          if ($hasPrivateKey -and $hasPublicKey) {
+            "signed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "build_args=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "MARKDOWNEDIT_UPDATER_PUBLIC_KEY<<__MARKDOWNEDIT_KEY__" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            $env:UPDATER_PUBLIC_KEY | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            "__MARKDOWNEDIT_KEY__" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "Signed updater artifacts are enabled."
+          } else {
+            $configPath = Join-Path $PWD "src-tauri/tauri.release.conf.json"
+            $config = '{"bundle":{"createUpdaterArtifacts":false}}'
+            [System.IO.File]::WriteAllText($configPath, $config, [System.Text.UTF8Encoding]::new($false))
+            "signed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "build_args=--config src-tauri/tauri.release.conf.json" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "MARKDOWNEDIT_UPDATER_PUBLIC_KEY=" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Warning "Updater signing secrets are incomplete. Publishing downloadable Windows installers without updater metadata."
+          }
+
+      - name: Build and publish Windows release
+        if: steps.release.outputs.should_publish == 'true'
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          MARKDOWNEDIT_UPDATER_PUBLIC_KEY: ${{ vars.MARKDOWNEDIT_UPDATER_PUBLIC_KEY }}
         with:
-          tagName: v__VERSION__
-          releaseName: MarkdownEdit v__VERSION__
+          tagName: ${{ steps.release.outputs.tag }}
+          releaseName: MarkdownEdit ${{ steps.release.outputs.tag }}
+          releaseCommitish: ${{ github.sha }}
           releaseBody: |
-            See CHANGELOG.md for this release. The assets include the Windows installer and signed updater metadata.
+            MarkdownEdit ${{ steps.release.outputs.tag }} 正式版。
+
+            主要更新：支持拖放打开文件和文件夹、直接打开单文件、图片与视频预览、Codex 风格设置界面，以及 GitHub 在线更新界面。
+
+            Windows 安装包可在下方 Assets 中直接下载。签名更新产物状态：${{ steps.signing.outputs.signed }}。
+          generateReleaseNotes: true
           releaseDraft: false
           prerelease: false
+          uploadUpdaterJson: ${{ steps.signing.outputs.signed }}
+          uploadUpdaterSignatures: ${{ steps.signing.outputs.signed }}
+          args: ${{ steps.signing.outputs.build_args }}
