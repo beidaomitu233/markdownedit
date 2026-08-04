@@ -34,3 +34,5 @@ jobs:
           git add -A
           git commit -m "feat: add desktop file workflow and updater"
           git push origin HEAD:feature/desktop-file-workflow
+
+# This temporary workflow removes itself after applying the feature payload.
