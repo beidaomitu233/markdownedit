@@ -1,84 +1,82 @@
 # MarkdownEdit
 
-轻量级本地 Markdown 编辑器，基于 Tauri 2.x + React + Milkdown 构建。
+轻量级本地 Markdown 编辑器，基于 Tauri 2、React、TypeScript 和 Milkdown 构建。
 
-## 功能特性
+## 功能
 
-- **VS Code 风格文件树** — 左侧资源管理器，支持展开/折叠、右键菜单操作
-- **所见即所得编辑** — 基于 Milkdown，输入 Markdown 即时渲染，无需分栏预览
-- **实时文件监听** — 目录变更自动刷新文件树，新建文件即时可见
-- **文件操作** — 新建文件/文件夹、重命名、删除，右键菜单一键完成
-- **全文搜索** — 支持按内容和文件类型搜索 (Ctrl+Shift+F)
-- **会话恢复** — 记住上次打开的文件夹和文件，启动时自动恢复
-- **最近打开** — 记录最近打开的文件夹，快速切换
-- **暗色主题** — 护眼的深色界面
+- 打开文件夹并使用资源管理器浏览、创建、重命名和删除文件。
+- 直接打开单个文件，不要求先选择工作区。
+- 将文件或文件夹拖入应用后立即打开。
+- 所见即所得 Markdown 编辑、标签页、自动保存和会话恢复。
+- 预览 PNG、JPG/JPEG、GIF、WebP/WebG、BMP、SVG、ICO、AVIF 等图片。
+- 尝试播放 MP4、WebM、OGG、MOV、M4V、AVI；实际解码能力取决于系统 WebView2。
+- Codex 风格暗色设置页，包含常规、编辑器、更新和关于页面。
+- 通过 GitHub Releases 检查、下载和安装签名更新，并显示进度卡片。
+- 全文搜索和实时目录监听。
 
 ## 环境要求
 
-- [Node.js](https://nodejs.org/) >= 18
-- [Rust](https://rustup.rs/) >= 1.70
-- Windows 10/11 (需要 [WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/))
+- Node.js 18+
+- Rust 1.77.2+
+- Windows 10/11 与 WebView2
 
-## 快速开始
-
-### 开发模式
-
-双击 `dev.bat`，或手动执行：
+## 开发
 
 ```bash
-npm install
+npm ci
 npm run tauri dev
 ```
 
-首次运行需要编译 Rust 依赖，可能需要 3-5 分钟。
-
-### 生产构建
-
-双击 `build.bat`，或手动执行：
+生产构建：
 
 ```bash
-npm install
 npm run tauri build
 ```
-
-构建产物在 `src-tauri/target/release/bundle/` 目录下。
 
 ## 快捷键
 
 | 快捷键 | 功能 |
-|--------|------|
-| Ctrl+O | 打开文件夹 |
-| Ctrl+S | 保存当前文件 |
-| Ctrl+N | 在根目录新建文件 |
-| Ctrl+W | 关闭当前标签 |
-| Ctrl+Shift+F | 全文搜索 |
+| --- | --- |
+| `Ctrl+O` | 执行设置中的默认打开操作 |
+| `Ctrl+Shift+O` | 打开文件夹 |
+| `Ctrl+S` | 保存当前文本文件 |
+| `Ctrl+N` | 在工作区根目录新建文件 |
+| `Ctrl+W` | 关闭当前标签 |
+| `Ctrl+Shift+F` | 工作区全文搜索 |
+| `Ctrl+,` | 打开设置 |
 
-## 使用说明
+## 分支与贡献
 
-1. 启动后点击 **打开文件夹**，或从「最近打开」中选择
-2. 左侧为 VS Code 风格资源管理器：展开/折叠、右键新建/重命名/删除
-3. 点击 `.md` 等文件即可在右侧所见即所得编辑
-4. 外部或本程序新建的文件会通过目录监听自动刷新到文件树
-5. 上次打开的文件夹与标签会在下次启动时自动恢复
+仓库使用 GitFlow：
+
+- `main`：生产稳定分支。
+- `dev`：下一版本集成分支。
+- `feature/*`：从 `dev` 创建并合并回 `dev`。
+- `hotfix/*`：从 `main` 创建，合并到 `main` 后回合并 `dev`。
+
+完整规则见 [`docs/GITFLOW.md`](docs/GITFLOW.md)，自动化代理规则见 [`agent.md`](agent.md)。
+
+## 在线更新
+
+更新功能依赖 Tauri 签名密钥和 GitHub Actions 配置。首次发布前请完成 [`docs/UPDATER.md`](docs/UPDATER.md) 中的一次性配置。
 
 ## 项目结构
 
-```
-markdownEDIT/
-├── src/                    # 前端 React 代码
-│   ├── components/
-│   │   ├── FileTree/       # 文件树组件
-│   │   ├── Editor/         # Milkdown 编辑器
-│   │   ├── Tabs/           # 标签页
-│   │   └── Search/         # 搜索面板
-│   ├── utils/              # 工具函数和类型
-│   ├── App.tsx             # 主应用
-│   └── main.tsx            # 入口
-├── src-tauri/              # Rust 后端
-│   └── src/commands/
-│       ├── file_ops.rs     # 文件操作
-│       ├── search.rs       # 全文搜索
-│       └── watcher.rs      # 文件监听
-├── dev.bat                 # 开发启动脚本
-└── build.bat               # 生产构建脚本
+```text
+src/
+├── components/
+│   ├── Editor/
+│   ├── FileTree/
+│   ├── Media/
+│   ├── Search/
+│   ├── Settings/
+│   └── Tabs/
+└── utils/
+
+src-tauri/
+└── src/commands/
+    ├── file_ops.rs
+    ├── search.rs
+    ├── updater.rs
+    └── watcher.rs
 ```

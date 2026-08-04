@@ -1,0 +1,127 @@
+.media-preview {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  background: #141414;
+}
+
+.media-toolbar {
+  height: 42px;
+  padding: 0 14px;
+  border-bottom: 1px solid #2d2d2d;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: #cfcfcf;
+  font-size: 12px;
+  background: #1b1b1b;
+}
+
+.media-format {
+  color: #777;
+}
+
+.media-toolbar-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.media-toolbar-actions button {
+  min-width: 34px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid #3a3a3a;
+  border-radius: 6px;
+  background: #242424;
+  color: #d6d6d6;
+  cursor: pointer;
+}
+
+.media-toolbar-actions button:hover {
+  background: #303030;
+}
+
+.media-stage {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  background-image:
+    linear-gradient(45deg, #181818 25%, transparent 25%),
+    linear-gradient(-45deg, #181818 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #181818 75%),
+    linear-gradient(-45deg, transparent 75%, #181818 75%);
+  background-size: 20px 20px;
+  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+}
+
+.image-stage {
+  align-items: flex-start;
+}
+
+.image-viewer {
+  max-width: min(100%, 1400px);
+  max-height: calc(100vh - 150px);
+  object-fit: contain;
+  transform-origin: top center;
+  box-shadow: 0 14px 48px rgba(0, 0, 0, 0.45);
+  transition: transform 120ms ease;
+}
+
+.video-viewer {
+  width: min(100%, 1100px);
+  max-height: calc(100vh - 150px);
+  background: #000;
+  border-radius: 8px;
+  box-shadow: 0 14px 48px rgba(0, 0, 0, 0.45);
+}
+
+.media-empty {
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+}
+
+.media-empty-card {
+  width: min(520px, 100%);
+  padding: 28px;
+  border: 1px solid #303030;
+  border-radius: 12px;
+  background: #1d1d1d;
+  text-align: center;
+  color: #aaa;
+}
+
+.media-empty-card h2 {
+  margin: 10px 0 8px;
+  color: #ececec;
+  font-size: 18px;
+}
+
+.media-empty-card p {
+  margin: 6px 0;
+  line-height: 1.6;
+}
+
+.media-empty-card code {
+  display: block;
+  margin-top: 16px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #151515;
+  color: #888;
+  word-break: break-all;
+}
+
+.media-empty-icon {
+  font-size: 38px;
+}
+
+.media-hint {
+  font-size: 12px;
+  color: #777;
+}
