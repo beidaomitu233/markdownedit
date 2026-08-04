@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - feature/desktop-file-workflow
+  pull_request:
+    branches:
+      - dev
 
 permissions:
   contents: write
