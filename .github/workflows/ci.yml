@@ -14,33 +14,14 @@ on:
       - dev
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   validate:
     runs-on: windows-latest
     steps:
-      - name: Checkout feature branch
+      - name: Checkout
         uses: actions/checkout@v4
-        with:
-          ref: feature/desktop-file-workflow
-
-      - name: Apply pending source patch
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -f .ci/typescript-fix.patch ] && git apply --check .ci/typescript-fix.patch; then
-            git apply .ci/typescript-fix.patch
-            rm .ci/typescript-fix.patch
-            rmdir .ci 2>/dev/null || true
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -A
-            git commit -m "fix: narrow drag events and update state"
-            git push origin HEAD:feature/desktop-file-workflow
-          else
-            echo "No pending source patch."
-          fi
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
