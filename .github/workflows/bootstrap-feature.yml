@@ -26,7 +26,8 @@ jobs:
           set -euo pipefail
           cat .bootstrap/payload.part.* | base64 --decode > /tmp/markdownedit-feature.tar.gz
           tar -xzf /tmp/markdownedit-feature.tar.gz -C .
-          git checkout -- .github/workflows
+          rm -f .github/workflows/ci.yml .github/workflows/release.yml
+          git checkout -- .github/workflows/bootstrap-feature.yml
           rm -rf .bootstrap
 
       - name: Commit reconstructed feature
