@@ -1,0 +1,68 @@
+name: Fix TypeScript narrowing
+
+on:
+  push:
+    branches:
+      - feature/desktop-file-workflow
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout feature branch
+        uses: actions/checkout@v4
+        with:
+          ref: feature/desktop-file-workflow
+
+      - name: Apply TypeScript fixes
+        shell: python
+        run: |
+          from pathlib import Path
+
+          app = Path("src/App.tsx")
+          text = app.read_text(encoding="utf-8")
+          old = '''      if (event.payload.type !== "drop") return;
+
+      setDraggingFiles(false);
+      void (async () => {
+        const files: string[] = [];
+        let folder: string | null = null;
+        for (const path of event.payload.paths) {'''
+          new = '''      const payload = event.payload;
+      if (payload.type !== "drop") return;
+
+      setDraggingFiles(false);
+      void (async () => {
+        const files: string[] = [];
+        let folder: string | null = null;
+        for (const path of payload.paths) {'''
+          if old in text:
+              app.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+          settings = Path("src/components/Settings/SettingsPanel.tsx")
+          text = settings.read_text(encoding="utf-8")
+          old = '''            <button className="settings-button primary" type="button" onClick={() => void handleCheckUpdate()}>
+              {phase === "checking" ? "检查中…" : "检查更新"}
+            </button>'''
+          new = '''            <button className="settings-button primary" type="button" onClick={() => void handleCheckUpdate()}>
+              检查更新
+            </button>'''
+          if old in text:
+              settings.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+      - name: Commit fixes when needed
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff --quiet; then
+            echo "No TypeScript fixes needed."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src/App.tsx src/components/Settings/SettingsPanel.tsx
+          git commit -m "fix: narrow drag events and update state"
+          git push origin HEAD:feature/desktop-file-workflow
