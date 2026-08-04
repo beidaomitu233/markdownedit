@@ -1,6 +1,6 @@
 [package]
 name = "markdown-edit"
-version = "1.0.0"
+version = "1.1.0"
 description = "A local Markdown editor with file explorer and media preview"
 authors = ["MarkdownEdit contributors"]
 edition = "2021"
