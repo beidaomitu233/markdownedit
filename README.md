@@ -2,6 +2,13 @@
 
 轻量级本地 Markdown 编辑器，基于 Tauri 2、React、TypeScript 和 Milkdown 构建。
 
+## 下载
+
+- [下载最新正式版](https://github.com/beidaomitu233/markdownedit/releases/latest)
+- [查看 v1.1.0 发布页](https://github.com/beidaomitu233/markdownedit/releases/tag/v1.1.0)
+
+Windows 用户可在 Release 的 **Assets** 中下载 `.exe` 或 `.msi` 安装包。
+
 ## 功能
 
 - 打开文件夹并使用资源管理器浏览、创建、重命名和删除文件。
