@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useCallback } from "react";
-import { Editor, rootCtx, defaultValueCtx } from "@milkdown/core";
+import React, { useCallback, useEffect, useRef } from "react";
+import { Editor, defaultValueCtx, rootCtx } from "@milkdown/core";
 import { commonmark } from "@milkdown/preset-commonmark";
 import { gfm } from "@milkdown/preset-gfm";
 import { history } from "@milkdown/plugin-history";
@@ -17,15 +17,11 @@ interface MarkdownEditorProps {
   onChange: (content: string) => void;
 }
 
-export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
-  content,
-  filePath,
-  onChange,
-}) => {
+export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ content, filePath, onChange }) => {
   const editorRef = useRef<HTMLDivElement>(null);
   const instanceRef = useRef<Editor | null>(null);
   const contentRef = useRef(content);
-  const loadedPathRef = useRef<string>("");
+  const loadedPathRef = useRef("");
   const isUpdatingRef = useRef(false);
   const onChangeRef = useRef(onChange);
 
@@ -38,16 +34,13 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       try {
         await instanceRef.current.destroy();
       } catch {
-        /* ignore */
+        // The editor may already be disposed during a fast tab switch.
       }
       instanceRef.current = null;
     }
-    if (editorRef.current) {
-      editorRef.current.innerHTML = "";
-    }
+    if (editorRef.current) editorRef.current.innerHTML = "";
   }, []);
 
-  // Create / recreate editor when filePath changes
   useEffect(() => {
     if (!filePath || !editorRef.current) return;
 
@@ -86,37 +79,32 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
           await editor.destroy();
           return;
         }
-
         instanceRef.current = editor;
-      } catch (e) {
-        console.error("Failed to create editor:", e);
+      } catch (error) {
+        console.error("Failed to create editor:", error);
       }
     };
 
     void createEditor();
-
     return () => {
       cancelled = true;
       void destroyEditor();
     };
-    // Only recreate when path changes — content is applied via defaultValue / replaceAll
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filePath, destroyEditor]);
+  }, [destroyEditor, filePath]);
 
-  // External content updates (e.g. reload) while same file is open
   useEffect(() => {
-    if (!instanceRef.current || !filePath) return;
-    if (filePath !== loadedPathRef.current) return;
+    if (!instanceRef.current || !filePath || filePath !== loadedPathRef.current) return;
     if (content === contentRef.current) return;
 
     contentRef.current = content;
     isUpdatingRef.current = true;
     try {
       instanceRef.current.action(replaceAll(content || "", true));
-    } catch (e) {
-      console.error("replaceAll failed:", e);
+    } catch (error) {
+      console.error("replaceAll failed:", error);
+    } finally {
+      isUpdatingRef.current = false;
     }
-    isUpdatingRef.current = false;
   }, [content, filePath]);
 
   if (!filePath) {
@@ -125,8 +113,8 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
         <div className="editor-placeholder">
           <div className="placeholder-content">
             <span className="placeholder-icon">📝</span>
-            <p>选择左侧文件开始编辑</p>
-            <p className="placeholder-hint">右键新建 · Ctrl+N 新建文件 · Ctrl+O 打开文件夹</p>
+            <p>选择文件开始编辑</p>
+            <p className="placeholder-hint">Ctrl+O 打开文件 · Ctrl+Shift+O 打开文件夹 · 也可直接拖入</p>
           </div>
         </div>
       </div>
