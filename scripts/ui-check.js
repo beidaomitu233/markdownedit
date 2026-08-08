@@ -2090,7 +2090,7 @@ async function checkMediaAndUpdateUi() {
       };
     `);
     assert(info.visible, '更新与关于 panel did not open');
-    assert(/v1\.3\.0/.test(info.version), `version is wrong: ${info.version}`);
+    assert(/v1\.3\.1/.test(info.version), `version is wrong: ${info.version}`);
     assert(info.action.length > 0, 'update action has no label');
     assert(info.progress, 'update progress card is missing');
     return `${info.version} · ${info.action}`;
