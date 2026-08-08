@@ -185,6 +185,29 @@
     return /\.(md|markdown|mdx)$/i.test(String(p || ''));
   }
 
+  /** Return the browser preview kind for a path, or null for editable text. */
+  function mediaKindForPath(p) {
+    const match = String(p || '')
+      .toLowerCase()
+      .match(/\.([a-z0-9]+)$/);
+    const ext = match ? match[1] : '';
+    if (/^(png|jpe?g|webp|webg|gif|bmp|svg|ico|avif)$/.test(ext)) return 'image';
+    if (/^(mp4|webm|ogv|mov|m4v|avi)$/.test(ext)) return 'video';
+    if (/^(mp3|wav|ogg|m4a|aac|flac)$/.test(ext)) return 'audio';
+    return null;
+  }
+
+  function formatBytes(value) {
+    let size = Math.max(0, Number(value) || 0);
+    const units = ['B', 'KB', 'MB', 'GB'];
+    let unit = 0;
+    while (size >= 1024 && unit < units.length - 1) {
+      size /= 1024;
+      unit += 1;
+    }
+    return `${size < 10 && unit ? size.toFixed(1) : Math.round(size)} ${units[unit]}`;
+  }
+
   // ───────── Toast ─────────
   let toastHost = null;
   function showToast(msg, type = 'info', timeout = 3600) {
@@ -410,8 +433,7 @@
         const lines = (s) => String(s || '').split('\n').length;
         const when = draft.savedAt ? new Date(draft.savedAt) : null;
 
-        el.draftLead.textContent =
-          `「${doc.name}」有一份未保存的草稿，可能来自上次崩溃或异常退出。`;
+        el.draftLead.textContent = `「${doc.name}」有一份未保存的草稿，可能来自上次崩溃或异常退出。`;
         el.draftMeta.textContent =
           `草稿时间：${when && !isNaN(when) ? when.toLocaleString('zh-CN') : '未知'} · ` +
           `草稿 ${lines(draft.content)} 行，磁盘 ${lines(diskContent)} 行`;
@@ -498,7 +520,8 @@
    */
   function denormalizeAssetUrls(docPath, md) {
     if (!md || md.indexOf('/api/raw?') === -1) return md;
-    const docDir = docPath && docPath.includes('/') ? docPath.slice(0, docPath.lastIndexOf('/')) : '';
+    const docDir =
+      docPath && docPath.includes('/') ? docPath.slice(0, docPath.lastIndexOf('/')) : '';
     RAW_URL_RE.lastIndex = 0;
     return md.replace(RAW_URL_RE, (match, enc) => {
       let rel;
@@ -622,7 +645,9 @@
     if (!item) return;
     history.index = i;
     renderHistoryList();
-    const text = await window.desktop.historyRead(historyKey(history.path), item.id).catch(() => null);
+    const text = await window.desktop
+      .historyRead(historyKey(history.path), item.id)
+      .catch(() => null);
     history.content = typeof text === 'string' ? text : '';
     // textContent, never innerHTML: this is arbitrary file content
     $('#history-preview').textContent = history.content || '（这一版读不出来了）';
@@ -842,7 +867,10 @@
    * Resolves 'ok' | 'cancel'. Queued: one bulk save can trip over several docs.
    * `lead` says what is about to happen; the rest of the card is the evidence.
    */
-  function askRoundTripRisk(report, { lead, title = '保存会改变文件内容', confirmLabel = '仍然保存' }) {
+  function askRoundTripRisk(
+    report,
+    { lead, title = '保存会改变文件内容', confirmLabel = '仍然保存' }
+  ) {
     const run = () =>
       new Promise((resolve) => {
         if (!el.guardModal) return resolve('ok');
@@ -1000,6 +1028,7 @@
     $$('.settings-width-btn').forEach((b) => {
       b.classList.toggle('active', Number(b.dataset.width) === w);
     });
+    scheduleAllPaneEnhancements();
   }
 
   /*
@@ -1026,12 +1055,14 @@
     state.editorFont = name;
     store.setItem('md-editor-font', name);
     document.documentElement.style.setProperty('--editor-font', EDITOR_FONTS[name]);
+    scheduleAllPaneEnhancements();
   }
 
   /** Rendered size = the size chosen in settings, scaled by the zoom level */
   function applyEditorMetrics() {
     const px = state.fontSize * state.zoom;
     document.documentElement.style.setProperty('--editor-font-size', `${px.toFixed(2)}px`);
+    scheduleAllPaneEnhancements();
   }
 
   function applyFontSize(px) {
@@ -1046,6 +1077,7 @@
     state.lineHeight = lh;
     store.setItem('md-line-height', lh);
     document.documentElement.style.setProperty('--editor-line-height', lh);
+    scheduleAllPaneEnhancements();
   }
 
   function applyZoom(factor) {
@@ -1095,6 +1127,7 @@
         continue;
       }
       rerenderMermaid(pane);
+      schedulePaneEnhancements(pane);
     }
   }
 
@@ -1184,6 +1217,16 @@
         await refreshTree();
         if (msg.event === 'change' && state.docs.has(msg.path)) {
           const doc = state.docs.get(msg.path);
+          if (doc.mediaKind) {
+            const meta = await api(`/api/file/meta?path=${encodeURIComponent(msg.path)}`);
+            doc.mtime = meta.mtime;
+            doc.size = meta.size;
+            for (const pane of state.panes) {
+              if (pane.activePath === msg.path) initMediaViewer(pane, doc);
+            }
+            updateStatus();
+            return;
+          }
           const file = await api(`/api/file?path=${encodeURIComponent(msg.path)}`);
           // Our own write can arrive after suppressFs has expired (AV scan,
           // slow disk). Compare content rather than trusting the timer, so we
@@ -1257,7 +1300,10 @@
     state.workspaceName = data.name;
     state.tree = data.tree || [];
     state.expanded = new Set(
-      state.tree.filter((n) => n.type === 'dir').slice(0, 10).map((n) => n.path)
+      state.tree
+        .filter((n) => n.type === 'dir')
+        .slice(0, 10)
+        .map((n) => n.path)
     );
     store.setItem('md-last-workspace', data.root);
     rememberWorkspace(data.root);
@@ -1564,9 +1610,11 @@
 
   function applyChromeVisibility() {
     el.sidebar?.classList.toggle('collapsed', state.sidebarCollapsed);
+    $('#btn-expand-sidebar')?.toggleAttribute('hidden', !state.sidebarCollapsed);
     // full-bleed content when file tree hidden — no curved join
     $('#editor-area')?.classList.toggle('full-bleed', state.sidebarCollapsed);
     applyOutlineVisibility();
+    scheduleAllPaneEnhancements();
   }
 
   function isOutlineOpen() {
@@ -1779,7 +1827,9 @@
           const side = zone.dataset.side;
           let payload = dragTabPayload;
           try {
-            const raw = e.dataTransfer.getData('application/x-md-tab') || e.dataTransfer.getData('text/plain');
+            const raw =
+              e.dataTransfer.getData('application/x-md-tab') ||
+              e.dataTransfer.getData('text/plain');
             if (raw) payload = JSON.parse(raw);
           } catch {
             /* use dragTabPayload */
@@ -1953,6 +2003,7 @@
       if (!dragging) return;
       dragging = false;
       resizer.classList.remove('dragging');
+      scheduleAllPaneEnhancements();
     });
   }
 
@@ -1971,9 +2022,7 @@
       if (!doc) continue;
       const t = document.createElement('div');
       t.className =
-        'tab' +
-        (path === pane.activePath ? ' active' : '') +
-        (isDirty(doc) ? ' dirty' : '');
+        'tab' + (path === pane.activePath ? ' active' : '') + (isDirty(doc) ? ' dirty' : '');
       t.title = path + '（拖到内容区左右边缘可分栏）';
       t.draggable = true;
       t.dataset.path = path;
@@ -2078,6 +2127,21 @@
   async function ensureDoc(relPath) {
     const existing = state.docs.get(relPath);
     if (existing) return existing;
+    const mediaKind = mediaKindForPath(relPath);
+    if (mediaKind) {
+      const meta = await api(`/api/file/meta?path=${encodeURIComponent(relPath)}`);
+      const mediaDoc = {
+        path: meta.path,
+        name: meta.name,
+        content: '',
+        savedContent: '',
+        mtime: meta.mtime,
+        size: meta.size,
+        mediaKind,
+      };
+      state.docs.set(relPath, mediaDoc);
+      return mediaDoc;
+    }
     const file = await api(`/api/file?path=${encodeURIComponent(relPath)}`);
     const doc = {
       path: file.path,
@@ -2526,7 +2590,8 @@
       }
     }
     if (rel.startsWith('./')) rel = rel.slice(2);
-    const docDir = docPath && docPath.includes('/') ? docPath.slice(0, docPath.lastIndexOf('/')) : '';
+    const docDir =
+      docPath && docPath.includes('/') ? docPath.slice(0, docPath.lastIndexOf('/')) : '';
     const joined = docDir ? `${docDir}/${rel}` : rel;
     const parts = [];
     for (const seg of joined.replace(/\\/g, '/').split('/')) {
@@ -2561,6 +2626,54 @@
       pane.vditor = null;
     }
     pane.plainEl = null;
+    pane.mediaEl = null;
+  }
+
+  /** Images and common audio/video formats are streamed, never decoded as text. */
+  function initMediaViewer(pane, doc) {
+    if (!pane?.host || !doc?.mediaKind) return;
+    destroyPaneEditor(pane);
+    pane.host.innerHTML = '';
+
+    const viewer = document.createElement('div');
+    viewer.className = `media-viewer media-${doc.mediaKind}`;
+    const source = `${rawUrl(doc.path)}&v=${encodeURIComponent(doc.mtime || Date.now())}`;
+    let media;
+    if (doc.mediaKind === 'image') {
+      media = document.createElement('img');
+      media.alt = doc.name;
+      media.addEventListener('dblclick', () => viewer.classList.toggle('actual-size'));
+    } else if (doc.mediaKind === 'video') {
+      media = document.createElement('video');
+      media.controls = true;
+      media.preload = 'metadata';
+    } else {
+      media = document.createElement('audio');
+      media.controls = true;
+      media.preload = 'metadata';
+    }
+    media.src = source;
+    media.addEventListener('error', () => {
+      const note = viewer.querySelector('.media-error');
+      if (note) note.hidden = false;
+    });
+    viewer.appendChild(media);
+
+    const caption = document.createElement('div');
+    caption.className = 'media-caption';
+    caption.textContent = `${doc.name} · ${formatBytes(doc.size)}`;
+    viewer.appendChild(caption);
+    const error = document.createElement('div');
+    error.className = 'media-error';
+    error.hidden = true;
+    error.textContent =
+      doc.mediaKind === 'video'
+        ? '当前系统的 Chromium 解码器不支持这个视频编码；AVI 等容器是否可播放取决于系统编解码器。'
+        : '无法预览这个文件，文件可能已损坏或编码不受支持。';
+    viewer.appendChild(error);
+    pane.host.appendChild(viewer);
+    pane.mediaEl = media;
+    updateOutline();
   }
 
   /** Non-markdown files: plain textarea. Vditor WYSIWYG would re-serialize
@@ -2602,7 +2715,10 @@
    * Counted in characters, not bytes: the cost tracks character count, and for
    * CJK text the two differ by 3x.
    */
-  const RICH_EDIT_MAX_CHARS = GUARD_MAX_CHARS;
+  // Vditor's full-document WYSIWYG reconciliation becomes visibly expensive
+  // well before the save guard's 200k ceiling. At 50k characters, use the
+  // virtualized native textarea path so opening and typing stay responsive.
+  const RICH_EDIT_MAX_CHARS = 50000;
 
   function tooBigForRichEdit(doc, content) {
     if (!doc || doc.forceRich) return false;
@@ -2643,6 +2759,10 @@
     destroyPaneEditor(pane);
     pane.host.innerHTML = '';
     const doc = pane.activePath ? state.docs.get(pane.activePath) : null;
+    if (doc?.mediaKind) {
+      initMediaViewer(pane, doc);
+      return;
+    }
     const big = tooBigForRichEdit(doc, content);
     if (pane.activePath && (!isMarkdownPath(pane.activePath) || big)) {
       initPlainEditor(pane, content);
@@ -2779,35 +2899,24 @@
   }
 
   /**
-   * Fenced-block languages that render to something instead of highlighted
-   * source. Only engines vditor ships and that run with no network are listed:
-   * plantuml/graphviz & co. would call out to a remote renderer.
-   */
-  const RENDERED_CODE_LANGS = ['mermaid'];
-  const RENDERED_CODE_SELECTOR = RENDERED_CODE_LANGS.map((l) => `.language-${l}`).join(',');
-
-  /**
-   * Vditor puts a `.vditor-wysiwyg__preview` next to every fenced block and
-   * hides the editable <pre> behind it. For mermaid that preview IS the
-   * diagram, but for plain code it is just a second frame stacked on the source
-   * — the historical duplicate-box / broken-line-break bug. Drop those and give
-   * the source its visibility back. Math and raw-HTML blocks are left alone:
-   * their preview is the only thing that renders them.
+   * Vditor renders every fenced block twice: the editable `<pre>` holding the
+   * source and a `.vditor-wysiwyg__preview` holding the highlight.js output. It
+   * shows the highlighted copy while the caret is elsewhere and swaps in the
+   * source when the block is being edited — the same model Typora, Obsidian and
+   * SiYuan use, and the reason code has colour at all. Deleting the preview
+   * (what this used to do) is what left every code block monochrome.
+   *
+   * Only Vditor's own copy widget is taken out: it lives inside contenteditable,
+   * so it ends up in `getValue()` and in anything copied out of the editor —
+   * that is the stray "复制" button that showed up when pasting into Lark.
    */
   function syncRenderedBlocks(pane) {
     if (!pane?.host) return;
     pane.host
-      .querySelectorAll('.vditor-wysiwyg__block[data-type="code-block"] > .vditor-wysiwyg__preview')
-      .forEach((preview) => {
-        if (preview.querySelector(RENDERED_CODE_SELECTOR)) return;
-        const source = preview.previousElementSibling;
-        try {
-          preview.remove();
-        } catch {
-          /* ignore */
-        }
-        if (source) source.style.removeProperty('display');
-      });
+      .querySelectorAll('.vditor-wysiwyg__preview .vditor-copy')
+      .forEach((node) => node.remove());
+    refreshBlockModel(pane);
+    schedulePaneEnhancements(pane);
   }
 
   /**
@@ -2833,60 +2942,16 @@
     pane.blockObserver = observer;
   }
 
-  /** Hover copy button on fenced code blocks */
+  /** Hover copy button for fenced code blocks, mounted outside contenteditable. */
   function attachCodeCopyButtons(pane) {
     if (!pane?.host) return;
-    const blocks = pane.host.querySelectorAll(
-      '.vditor-wysiwyg__block[data-type="code-block"], .vditor-wysiwyg div[data-type="code-block"]'
-    );
-    blocks.forEach((block) => {
-      if (block.querySelector(':scope > .md-code-copy')) return;
-      // A rendered diagram shows no source to copy, and the button would take
-      // the last-child slot Vditor uses to find the preview.
-      if (block.querySelector(':scope > .vditor-wysiwyg__preview')) return;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'md-code-copy';
-      btn.textContent = '复制';
-      btn.title = '复制代码';
-      btn.addEventListener('mousedown', (e) => {
-        // Keep focus/selection from hijacking the editor
-        e.preventDefault();
-        e.stopPropagation();
-      });
-      btn.addEventListener('click', async (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const codeEl = block.querySelector('pre code, code');
-        const text = (codeEl?.innerText || codeEl?.textContent || '').replace(/\n$/, '');
-        try {
-          if (navigator.clipboard?.writeText) {
-            await navigator.clipboard.writeText(text);
-          } else {
-            const ta = document.createElement('textarea');
-            ta.value = text;
-            ta.style.position = 'fixed';
-            ta.style.left = '-9999px';
-            document.body.appendChild(ta);
-            ta.select();
-            document.execCommand('copy');
-            ta.remove();
-          }
-          btn.textContent = '已复制';
-          btn.classList.add('copied');
-          setTimeout(() => {
-            btn.textContent = '复制';
-            btn.classList.remove('copied');
-          }, 1600);
-        } catch (err) {
-          btn.textContent = '失败';
-          setTimeout(() => {
-            btn.textContent = '复制';
-          }, 1600);
-        }
-      });
-      block.appendChild(btn);
-    });
+    // Controls written into the document by older builds would be serialised
+    // into the markdown; clear them before anything can copy or save them.
+    pane.host
+      .querySelectorAll('pre.vditor-reset .md-code-copy, .vditor-wysiwyg .md-code-copy')
+      .forEach((node) => node.remove());
+    setupPaneEnhancementEvents(pane);
+    schedulePaneEnhancements(pane);
   }
 
   function recreateVditor(pane) {
@@ -2904,6 +2969,7 @@
     const md = markdownFromPane(pane);
     if (typeof md === 'string') doc.content = md;
     markDocChanged(pane, doc);
+    schedulePaneEnhancements(pane);
   }
 
   /** Shared dirty pipeline: UI refresh + crash draft + optional autosave */
@@ -2933,6 +2999,7 @@
       clearDraft(doc.path);
       doc.draftDeadline = 0;
       doc.autosavePaused = false;
+      doc.autosaveRisk = null;
     }
 
     if (state.autosave && !doc.autosavePaused) {
@@ -2949,6 +3016,7 @@
 
   /** Load content into whichever editor kind the pane is running */
   function setPaneContent(pane, content) {
+    if (pane.mediaEl) return false;
     if (pane.plainEl) pane.plainEl.value = content;
     else if (pane.vditor) pane.vditor.setValue(content);
     else return false;
@@ -3028,35 +3096,29 @@
   async function saveDoc(doc, { silent = false, force = false, quitting = false } = {}) {
     if (!doc || !isDirty(doc)) return true;
 
-    // Round-trip safety, before anything reaches disk. Autosave and the quit
-    // path both refuse rather than prompt: a modal has no place behind the
-    // user's back, and on quit a refusal cancels the quit with a message that
-    // sends them here (electron/main.js requestQuit), which is recoverable —
-    // writing bytes that lose text on reopen is not.
+    // Manual saves still explain a risky parser round-trip. Unsafe automatic
+    // writes pause silently and keep the crash draft; quitting stays conservative.
     const risk = inspectSaveSafety(doc);
     if (risk) {
-      if (silent) {
-        if (!doc.autosavePaused) {
-          doc.autosavePaused = true;
-          showToast(
-            `「${doc.name}」保存后重新打开会丢内容，已暂停自动保存，请按 Ctrl+S 处理`,
-            'warn',
-            6000
-          );
-        }
+      if (silent && !quitting) {
+        doc.autosavePaused = true;
+        doc.autosaveRisk = risk;
+        writeDraft(doc);
+        updateStatus();
         return false;
-      }
-      if (quitting) {
+      } else if (quitting) {
         showToast(`「${doc.name}」第 ${risk.line} 行保存后会丢内容，退出已取消`, 'error', 8000);
         return false;
+      } else {
+        const lead =
+          `「${doc.name}」现在保存后，重新打开时内容会发生变化` +
+          (risk.lost > 0 ? `，大约 ${risk.lost} 个字符会消失。` : '。');
+        if ((await askRoundTripRisk(risk, { lead, confirmLabel: '仍然保存' })) !== 'ok')
+          return false;
+        // Remember the exact text they accepted, so the next Ctrl+S on unchanged
+        // content goes straight through instead of asking again.
+        state.guardAccepted.set(doc.path, doc.content);
       }
-      const lead =
-        `「${doc.name}」现在保存后，重新打开时内容会发生变化` +
-        (risk.lost > 0 ? `，大约 ${risk.lost} 个字符会消失。` : '。');
-      if ((await askRoundTripRisk(risk, { lead, confirmLabel: '仍然保存' })) !== 'ok') return false;
-      // Remember the exact text they accepted, so the next Ctrl+S on unchanged
-      // content goes straight through instead of asking again.
-      state.guardAccepted.set(doc.path, doc.content);
     }
 
     /*
@@ -3080,8 +3142,7 @@
       const ok = await askConfirm({
         title: '保存会改变文件编码',
         lead: `「${doc.name}」原本是 ${doc.encoding.toUpperCase()} 编码。`,
-        detail:
-          '保存只能写成 UTF-8。文件内容不会变，但用只认 GBK 的旧程序打开它可能会显示乱码。',
+        detail: '保存只能写成 UTF-8。文件内容不会变，但用只认 GBK 的旧程序打开它可能会显示乱码。',
         confirmLabel: '转成 UTF-8 并保存',
         cancelLabel: '暂不保存',
       });
@@ -3111,6 +3172,7 @@
       doc.mtime = res.mtime;
       doc.externalNotice = false;
       doc.autosavePaused = false;
+      doc.autosaveRisk = null;
       if (replaced && replaced !== sent) writeHistory(doc, replaced);
       if (!isDirty(doc)) clearDraft(doc.path);
       else writeDraft(doc);
@@ -3576,10 +3638,8 @@
     }
     const rel = resolveDocAssetPath(pane.activePath, filePart);
     if (!rel) return;
-    if (!isMarkdownPath(rel)) {
-      // Opening a binary through the text editor would show mojibake, and there
-      // is no "open with the OS" bridge — say so instead of pretending.
-      showToast(`只能在应用内打开 Markdown 文件：${rel}`, 'warn');
+    if (!isMarkdownPath(rel) && !mediaKindForPath(rel)) {
+      showToast(`这个相对链接不是可编辑文本或可预览媒体：${rel}`, 'warn');
       return;
     }
     openFile(rel, { paneId: pane.id })
@@ -3676,31 +3736,49 @@
     const lines = String(md || '').split(/\r?\n/);
     const items = [];
     let fence = null;
-    let i = 0;
-    if (lines[0] !== undefined && /^---\s*$/.test(lines[0])) {
-      i = 1;
-      while (i < lines.length && !/^(---|\.\.\.)\s*$/.test(lines[i])) i++;
-      i++;
+    let start = 0;
+    let lazyContainer = false;
+    if (/^---\s*$/.test(lines[0] || '')) {
+      const close = lines.slice(1).findIndex((line) => /^(---|\.\.\.)\s*$/.test(line));
+      if (close >= 0) start = close + 2;
     }
-    for (; i < lines.length; i++) {
-      const line = lines[i];
+    for (let index = start; index < lines.length; index++) {
+      const line = lines[index];
       const fenceMatch = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
       if (fenceMatch) {
         const marker = fenceMatch[1][0];
-        if (!fence) fence = { marker, len: fenceMatch[1].length };
-        else if (marker === fence.marker && fenceMatch[1].length >= fence.len) fence = null;
+        if (!fence) fence = { marker, length: fenceMatch[1].length };
+        else if (marker === fence.marker && fenceMatch[1].length >= fence.length) fence = null;
         continue;
       }
       if (fence) continue;
-      const m = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
-      if (!m) continue;
-      const text = m[2]
+      const blank = !line.trim();
+      const startsContainer = /^\s{0,3}(?:[-+*]\s|>\s?|\d+[.)]\s)/.test(line);
+      if (blank) lazyContainer = false;
+      else if (startsContainer) lazyContainer = true;
+      else if (/^\s{0,3}#{1,6}\s/.test(line)) lazyContainer = false;
+      const atx = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+      const setextEligible =
+        !atx &&
+        !lazyContainer &&
+        line.trim() &&
+        !/^\s{4}/.test(line) &&
+        !/^\s{0,3}(?:[-+*]\s|>\s?|<|`|~|\d+[.)]\s)/.test(line);
+      const setext =
+        setextEligible && index + 1 < lines.length
+          ? /^\s{0,3}(=+|-+)\s*$/.exec(lines[index + 1])
+          : null;
+      const level = atx ? atx[1].length : setext ? (setext[1][0] === '=' ? 1 : 2) : 0;
+      const source = atx ? atx[2] : setext ? line.trim() : '';
+      if (!level) continue;
+      const text = source
         .replace(/`([^`]*)`/g, '$1')
         .replace(/\*\*([^*]*)\*\*/g, '$1')
         .replace(/\*([^*]*)\*/g, '$1')
         .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
         .trim();
-      if (text) items.push({ level: m[1].length, text, line: i + 1 });
+      if (text) items.push({ level, text, line: index + 1 });
+      if (setext) index += 1;
     }
     return items;
   }
@@ -4171,8 +4249,7 @@
       });
       const affected = state.panes.filter(
         (p) =>
-          p.activePath &&
-          (p.activePath === node.path || p.activePath.startsWith(node.path + '/'))
+          p.activePath && (p.activePath === node.path || p.activePath.startsWith(node.path + '/'))
       );
       await remapPaths(node.path, res.path);
 
@@ -4223,9 +4300,7 @@
         });
       }
       for (const pane of state.panes) {
-        const victims = pane.tabs.filter(
-          (t) => t === node.path || t.startsWith(node.path + '/')
-        );
+        const victims = pane.tabs.filter((t) => t === node.path || t.startsWith(node.path + '/'));
         for (const p of victims) {
           pane.tabs = pane.tabs.filter((t) => t !== p);
           const gone = state.docs.get(p);
@@ -4266,7 +4341,10 @@
     if (!state.workspace) return relPath;
     const root = state.workspace.replace(/[\\/]+$/, '');
     const sep = root.includes('\\') ? '\\' : '/';
-    const tail = String(relPath || '').split('/').filter(Boolean).join(sep);
+    const tail = String(relPath || '')
+      .split('/')
+      .filter(Boolean)
+      .join(sep);
     return tail ? `${root}${sep}${tail}` : root;
   }
 
@@ -4431,15 +4509,25 @@
         chip.addEventListener('click', () => loadBrowse(d));
         el.driveList.appendChild(chip);
       }
-      const start =
-        el.folderPathInput.value ||
-        (drives && drives[0]) ||
-        'C:\\';
+      const start = el.folderPathInput.value || (drives && drives[0]) || 'C:\\';
       await loadBrowse(start);
     } catch (e) {
       console.error(e);
     }
     el.folderPathInput.focus();
+  }
+
+  async function openSingleFile() {
+    if (!isDesktopApp() || typeof window.desktop.pickFile !== 'function') {
+      showToast('打开单个文件需要在桌面版中使用；浏览器版请打开文件夹', 'warn');
+      return;
+    }
+    try {
+      const file = await window.desktop.pickFile();
+      if (file) await openExternalFile(file);
+    } catch (e) {
+      showToast(`打开文件失败：${e.message || e}`, 'error', 5000);
+    }
   }
 
   function closeFolderModal() {
@@ -4503,14 +4591,21 @@
       // Say something only when it is worth saying
       const notes = [];
       if (doc.encoding && doc.encoding !== 'utf8') notes.push(doc.encoding.toUpperCase());
+      if (doc.mediaKind)
+        notes.push(
+          `${doc.mediaKind === 'image' ? '图片' : doc.mediaKind === 'video' ? '视频' : '音频'} · ${formatBytes(doc.size)}`
+        );
       if (isMarkdownPath(doc.path) && tooBigForRichEdit(doc, doc.content)) notes.push('纯文本模式');
+      if (doc.autosavePaused && doc.autosaveRisk) notes.push('自动保存待确认');
       el.statusEncoding.textContent = notes.join(' · ');
       el.statusEncoding.hidden = !notes.length;
     }
     const dirty = isDirty(doc);
     el.statusDirty.textContent = dirty ? '未保存' : '';
     const text = doc.content || '';
-    el.statusWords.textContent = `${text.replace(/\s+/g, '').length} 字`;
+    el.statusWords.textContent = doc.mediaKind
+      ? formatBytes(doc.size)
+      : `${text.replace(/\s+/g, '').length} 字`;
     if (el.windowTitle) el.windowTitle.textContent = doc.name;
     if (el.dirtyDot) el.dirtyDot.hidden = !dirty;
     el.statusBar?.classList.toggle('has-dirty', dirty);
@@ -4598,7 +4693,10 @@
       window.desktop.close();
     });
 
-    window.desktop.isMaximized?.().then(setMaxIcon).catch(() => {});
+    window.desktop
+      .isMaximized?.()
+      .then(setMaxIcon)
+      .catch(() => {});
     window.desktop.onMaximizeChanged?.(setMaxIcon);
   }
 
@@ -4632,7 +4730,7 @@
         openFindPanel(true);
         break;
       case 'toggle-theme':
-        applyTheme(state.theme === 'dark' ? 'light' : 'dark');
+        transitionTheme(state.theme === 'dark' ? 'light' : 'dark');
         break;
       case 'export-pdf':
         exportAs('pdf');
@@ -5148,8 +5246,7 @@
     const report = roundTripReport(next);
     if (!report) return true;
     const lead =
-      '这次替换会改变文档结构' +
-      (report.lost > 0 ? `，大约 ${report.lost} 个字符会消失。` : '。');
+      '这次替换会改变文档结构' + (report.lost > 0 ? `，大约 ${report.lost} 个字符会消失。` : '。');
     return (
       (await askRoundTripRisk(report, {
         lead,
@@ -5363,6 +5460,7 @@
     // Taken before md2html: that call renders through the same global machinery
     // and can move the link too (see restoreHljsTheme).
     const hljsBefore = snapshotHljsTheme();
+    const rendererControls = [];
     let stage = null;
     try {
       const body = await Vditor.md2html(doc.content || '', {
@@ -5379,11 +5477,15 @@
       document.body.appendChild(stage);
 
       if (opts.highlight !== false) {
+        const beforeHighlight = new Set(stage.querySelectorAll('*'));
         try {
           Vditor.highlightRender?.(hljsOptions, stage, CDN);
         } catch {
           /* highlighting is cosmetic — never fail the export over it */
         }
+        stage.querySelectorAll('.vditor-copy').forEach((node) => {
+          if (!beforeHighlight.has(node)) rendererControls.push(node);
+        });
       }
       if (opts.diagrams !== false) {
         try {
@@ -5395,6 +5497,9 @@
         // give async renderers a moment to settle
         await new Promise((r) => setTimeout(r, 250));
       }
+      // Remove the exact nodes created by this highlight pass. User-authored
+      // HTML with similar classes or attributes remains untouched.
+      rendererControls.forEach((node) => node.isConnected && node.remove());
       await inlineExportImages(doc, stage);
       return stage;
     } catch (e) {
@@ -5622,12 +5727,37 @@
   // ships that over IPC. electron/docx-export.js turns the model into OOXML.
 
   const DOCX_CONTAINER_TAGS = new Set([
-    'div', 'section', 'article', 'details', 'summary', 'figure', 'figcaption',
-    'main', 'header', 'footer', 'aside', 'nav', 'dl', 'dt', 'dd',
+    'div',
+    'section',
+    'article',
+    'details',
+    'summary',
+    'figure',
+    'figcaption',
+    'main',
+    'header',
+    'footer',
+    'aside',
+    'nav',
+    'dl',
+    'dt',
+    'dd',
   ]);
   const DOCX_BLOCK_TAGS = new Set([
-    'p', 'ul', 'ol', 'li', 'blockquote', 'pre', 'table', 'hr',
-    'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+    'p',
+    'ul',
+    'ol',
+    'li',
+    'blockquote',
+    'pre',
+    'table',
+    'hr',
+    'h1',
+    'h2',
+    'h3',
+    'h4',
+    'h5',
+    'h6',
   ]);
 
   // Numbering instances are per list, which is what makes a second ordered
@@ -5929,11 +6059,25 @@
   }
 
   // ───────── Settings dialog ─────────
-  function openSettings() {
+  function selectSettingsSection(name = 'general') {
+    $$('.settings-nav-item').forEach((button) => {
+      button.classList.toggle('active', button.dataset.settingsSection === name);
+    });
+    $$('.settings-section').forEach((panel) => {
+      const active = panel.dataset.settingsPanel === name;
+      panel.classList.toggle('active', active);
+      panel.hidden = !active;
+    });
+  }
+
+  function openSettings(section = 'general') {
     if (!el.settingsModal) return;
     syncSettingsControls();
+    selectSettingsSection(typeof section === 'string' ? section : 'general');
     el.settingsModal.hidden = false;
-    $('#set-theme')?.focus();
+    $(
+      `.settings-nav-item[data-settings-section="${typeof section === 'string' ? section : 'general'}"]`
+    )?.focus();
   }
 
   function closeSettings() {
@@ -5992,8 +6136,11 @@
     el.settingsModal?.addEventListener('mousedown', (e) => {
       if (e.target === el.settingsModal) closeSettings();
     });
+    $$('.settings-nav-item').forEach((button) => {
+      button.addEventListener('click', () => selectSettingsSection(button.dataset.settingsSection));
+    });
 
-    $('#set-theme')?.addEventListener('change', (e) => applyTheme(e.target.value));
+    $('#set-theme')?.addEventListener('change', (e) => transitionTheme(e.target.value));
     $('#set-font')?.addEventListener('change', (e) => applyEditorFont(e.target.value));
     $('#set-font-size')?.addEventListener('change', (e) => applyFontSize(e.target.value));
     $('#set-line-height')?.addEventListener('change', (e) => applyLineHeight(e.target.value));
@@ -6038,6 +6185,137 @@
     });
   }
 
+  // ───────── GitHub Releases updater ─────────
+  let updateInfo = {
+    status: 'idle',
+    currentVersion: '',
+    availableVersion: null,
+    percent: 0,
+    message: '可以检查更新',
+    userInitiated: false,
+  };
+  let updateCardDismissed = false;
+
+  function updateActionFor(status) {
+    if (status === 'available') return { label: '下载更新', action: 'download' };
+    if (status === 'ready') return { label: '重启并安装', action: 'install' };
+    if (status === 'checking' || status === 'downloading')
+      return { label: '处理中…', action: null };
+    return { label: '检查更新', action: 'check' };
+  }
+
+  function renderUpdateInfo(next = updateInfo) {
+    updateInfo = { ...updateInfo, ...(next || {}) };
+    const current = updateInfo.currentVersion ? `v${updateInfo.currentVersion}` : '未知版本';
+    const version = $('#settings-version');
+    if (version) version.textContent = `当前版本 ${current}`;
+    const status = $('#settings-update-status');
+    if (status) status.textContent = updateInfo.message || '可以检查更新';
+
+    const action = updateActionFor(updateInfo.status);
+    const settingsButton = $('#settings-update-button');
+    if (settingsButton) {
+      settingsButton.textContent = action.label;
+      settingsButton.disabled = !action.action;
+      settingsButton.dataset.updateAction = action.action || '';
+    }
+
+    const card = $('#update-card');
+    if (!card) return;
+    const active =
+      ['available', 'downloading', 'ready'].includes(updateInfo.status) ||
+      (updateInfo.status === 'error' && updateInfo.userInitiated);
+    const requested =
+      updateInfo.userInitiated && ['checking', 'current'].includes(updateInfo.status);
+    if (active) updateCardDismissed = false;
+    card.hidden = updateCardDismissed || (!active && !requested);
+    $('#update-card-title').textContent =
+      updateInfo.status === 'ready'
+        ? '更新已就绪'
+        : updateInfo.status === 'available'
+          ? '发现新版本'
+          : '应用更新';
+    $('#update-card-text').textContent = updateInfo.message || '';
+    const percent = Math.max(0, Math.min(100, Number(updateInfo.percent) || 0));
+    $('#update-card-percent').textContent =
+      updateInfo.status === 'downloading' ? `${Math.round(percent)}%` : '';
+    $('#update-progress-bar').style.width = `${percent}%`;
+    $('#update-progress').hidden = !['checking', 'downloading', 'ready'].includes(
+      updateInfo.status
+    );
+    const cardAction = $('#update-card-action');
+    cardAction.textContent = action.label;
+    cardAction.dataset.updateAction = action.action || '';
+    cardAction.hidden =
+      !action.action || (action.action === 'check' && updateInfo.status === 'current');
+  }
+
+  async function prepareUpdateInstall() {
+    flushAllPanes();
+    for (const doc of [...state.docs.values()]) {
+      if (isDirty(doc)) await saveDoc(doc, { silent: true, quitting: true });
+    }
+    flushAllPanes();
+    if ([...state.docs.values()].some(isDirty)) {
+      showToast('仍有文件未能保存，已取消安装；请处理保存提示后重试', 'warn', 6000);
+      return;
+    }
+    const ok = await askConfirm({
+      title: '重启并安装更新',
+      lead: `${updateInfo.availableVersion ? `v${updateInfo.availableVersion}` : '新版本'} 已下载完成。`,
+      detail: '应用将立即重启，当前标签和阅读位置会在下次启动时恢复。',
+      confirmLabel: '重启并安装',
+      cancelLabel: '稍后',
+    });
+    if (ok) await window.desktop.installUpdate();
+  }
+
+  async function runUpdateAction(action) {
+    if (!isDesktopApp()) {
+      showToast('在线更新仅在桌面安装包中可用', 'warn');
+      return;
+    }
+    updateCardDismissed = false;
+    try {
+      if (action === 'download') await window.desktop.downloadUpdate();
+      else if (action === 'install') await prepareUpdateInstall();
+      else await window.desktop.checkForUpdates();
+    } catch (e) {
+      renderUpdateInfo({
+        status: 'error',
+        message: `更新失败：${e.message || e}`,
+        userInitiated: true,
+      });
+    }
+  }
+
+  async function initUpdateUI() {
+    const settingsButton = $('#settings-update-button');
+    const cardAction = $('#update-card-action');
+    settingsButton?.addEventListener('click', () =>
+      runUpdateAction(settingsButton.dataset.updateAction)
+    );
+    cardAction?.addEventListener('click', () => runUpdateAction(cardAction.dataset.updateAction));
+    $('#update-card-dismiss')?.addEventListener('click', () => {
+      updateCardDismissed = true;
+      $('#update-card').hidden = true;
+    });
+    if (!isDesktopApp()) {
+      renderUpdateInfo({ status: 'disabled', message: '浏览器模式不支持在线更新' });
+      return;
+    }
+    window.desktop.onUpdateStatus?.((status) => renderUpdateInfo(status));
+    try {
+      const [appInfo, updater] = await Promise.all([
+        window.desktop.getAppInfo?.(),
+        window.desktop.getUpdateState?.(),
+      ]);
+      renderUpdateInfo({ currentVersion: appInfo?.version || '', ...(updater || {}) });
+    } catch (e) {
+      renderUpdateInfo({ status: 'error', message: `无法读取更新状态：${e.message || e}` });
+    }
+  }
+
   // ───────── Command palette (Ctrl+Shift+P) ─────────
   /**
    * Every command reachable from a menu or a shortcut, in one searchable list.
@@ -6054,6 +6332,7 @@
     { id: 'save', title: '保存当前文档', hint: 'Ctrl+S', run: () => saveActive() },
     { id: 'new-file', title: '新建文件', hint: 'Ctrl+N', run: () => createFile('') },
     { id: 'new-folder', title: '新建文件夹', run: () => createFolder('') },
+    { id: 'open-file', title: '打开单个文件', hint: 'Ctrl+Shift+N', run: openSingleFile },
     { id: 'open-folder', title: '打开文件夹', hint: 'Ctrl+O', run: openFolderModal },
     { id: 'refresh', title: '刷新文件树', run: () => refreshTree().catch(() => {}) },
     { id: 'sidebar', title: '显示 / 隐藏资源管理器', hint: 'Ctrl+B', run: toggleSidebar },
@@ -6063,7 +6342,7 @@
       id: 'theme',
       title: '切换深色 / 浅色主题',
       hint: 'Ctrl+\\',
-      run: () => applyTheme(state.theme === 'dark' ? 'light' : 'dark'),
+      run: () => transitionTheme(state.theme === 'dark' ? 'light' : 'dark'),
     },
     { id: 'history', title: '本地历史（查看被保存覆盖掉的旧版本）', run: openHistory },
     {
@@ -6081,7 +6360,12 @@
     { id: 'zoom-in', title: '放大正文', hint: 'Ctrl+=', run: () => stepZoom(1) },
     { id: 'zoom-out', title: '缩小正文', hint: 'Ctrl+-', run: () => stepZoom(-1) },
     { id: 'zoom-reset', title: '恢复默认字号', hint: 'Ctrl+0', run: () => stepZoom(0) },
-    { id: 'copy-rich', title: '复制为富文本', hint: 'Ctrl+Shift+C', run: () => copyRendered('rich') },
+    {
+      id: 'copy-rich',
+      title: '复制为富文本',
+      hint: 'Ctrl+Shift+C',
+      run: () => copyRendered('rich'),
+    },
     { id: 'copy-wechat', title: '复制为公众号格式', run: () => copyRendered('wechat') },
     { id: 'export-pdf', title: '导出 PDF', run: () => exportAs('pdf') },
     { id: 'export-docx', title: '导出 Word (.docx)', run: () => exportAs('docx') },
@@ -6216,14 +6500,17 @@
   // ───────── Events ─────────
   function bindEvents() {
     $('#btn-theme')?.addEventListener('click', () =>
-      applyTheme(state.theme === 'dark' ? 'light' : 'dark')
+      transitionTheme(state.theme === 'dark' ? 'light' : 'dark')
     );
     bindSettingsDialog();
     bindHistoryDialog();
     bindPalette();
     $('#btn-toggle-sidebar')?.addEventListener('click', toggleSidebar);
     $('#btn-save')?.addEventListener('click', () => saveActive());
+    $('#btn-open-file')?.addEventListener('click', openSingleFile);
     $('#btn-open-folder')?.addEventListener('click', openFolderModal);
+    $('#btn-welcome-file')?.addEventListener('click', openSingleFile);
+    $('#btn-welcome-folder')?.addEventListener('click', openFolderModal);
     $('#btn-welcome-open')?.addEventListener('click', openFolderModal);
     $('#btn-refresh')?.addEventListener('click', () =>
       refreshTree().catch((e) => showToast(`刷新失败：${e.message}`, 'error'))
@@ -6412,6 +6699,10 @@
         e.preventDefault();
         if (state.workspace) createFile('');
       }
+      if (mod && e.shiftKey && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        openSingleFile();
+      }
       if (mod && e.key.toLowerCase() === 'o') {
         e.preventDefault();
         openFolderModal();
@@ -6426,7 +6717,7 @@
       }
       if (mod && e.key === '\\') {
         e.preventDefault();
-        applyTheme(state.theme === 'dark' ? 'light' : 'dark');
+        transitionTheme(state.theme === 'dark' ? 'light' : 'dark');
       }
       if (mod && e.shiftKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
@@ -6479,7 +6770,8 @@
     state.contentWidth = [60, 65, 70].includes(w) ? w : 60;
     state.sidebarCollapsed = store.getItem('md-sidebar') === '1';
     state.outlinePinned = store.getItem('md-outline-pin') === '1';
-    state.autosave = store.getItem('md-autosave') === '1';
+    // Auto-save is the safe default. Only an explicit user opt-out disables it.
+    state.autosave = store.getItem('md-autosave') !== '0';
     // Default on — only an explicit '0' disables it
     state.sessionRestore = store.getItem('md-session-restore') !== '0';
     state.saveGuard = store.getItem('md-save-guard') !== '0';
@@ -6520,6 +6812,965 @@
     });
   }
 
+  // ───────── Block editing enhancements ─────────
+  /*
+   * Markdown remains the durable document format. The block model below is a
+   * transient adapter over Vditor's top-level WYSIWYG nodes: it gives every
+   * visible block a stable in-session identity without writing IDs, handles or
+   * application controls into the document. That keeps exported/copied content
+   * clean and provides the foundation for future block drag/split operations.
+   */
+  let blockSeq = 0;
+
+  function richSurface(pane) {
+    if (!pane?.host) return null;
+    return (
+      pane.host.querySelector('.vditor-wysiwyg pre.vditor-reset[contenteditable="true"]') ||
+      pane.host.querySelector('.vditor-wysiwyg pre.vditor-reset')
+    );
+  }
+
+  function blockKind(node) {
+    const dataType = node?.getAttribute?.('data-type') || '';
+    if (dataType === 'code-block') return 'code';
+    if (dataType === 'math-block') return 'math';
+    const tag = node?.tagName?.toLowerCase() || '';
+    if (/^h[1-6]$/.test(tag)) return tag;
+    if (tag === 'ul')
+      return node.querySelector('input[type="checkbox"]') ? 'task-list' : 'bullet-list';
+    if (tag === 'ol') return 'ordered-list';
+    if (tag === 'blockquote') return 'quote';
+    if (tag === 'pre') return 'code';
+    if (tag === 'table') return 'table';
+    if (tag === 'details') return 'details';
+    if (tag === 'hr') return 'divider';
+    return tag || dataType || 'paragraph';
+  }
+
+  function refreshBlockModel(pane) {
+    const surface = richSurface(pane);
+    if (!surface) {
+      pane.blocks = [];
+      return pane.blocks;
+    }
+    if (!pane.blockIds) pane.blockIds = new WeakMap();
+    const nodes = [...surface.children].filter(
+      (node) => !node.matches('.vditor-panel, .vditor-hint, .md-code-copy, .md-block-handle')
+    );
+    pane.blocks = nodes.map((node, index) => {
+      let id = pane.blockIds.get(node);
+      if (!id) {
+        id = `block-${++blockSeq}`;
+        pane.blockIds.set(node, id);
+      }
+      return { id, index, type: blockKind(node), node };
+    });
+    return pane.blocks;
+  }
+
+  function blockAtSelection(pane) {
+    const selection = window.getSelection();
+    const surface = richSurface(pane);
+    if (!selection?.rangeCount || !surface?.contains(selection.anchorNode)) return null;
+    const start =
+      selection.anchorNode.nodeType === 1
+        ? selection.anchorNode
+        : selection.anchorNode.parentElement;
+    const node = start?.closest?.(':scope > *') || start;
+    return (
+      refreshBlockModel(pane).find((block) => block.node === node || block.node.contains(node)) ||
+      null
+    );
+  }
+
+  const SLASH_COMMANDS = [
+    {
+      group: '基础',
+      id: 'paragraph',
+      icon: 'T',
+      title: '文本',
+      hint: '普通段落',
+      keywords: 'text paragraph 正文',
+    },
+    {
+      group: '基础',
+      id: 'h1',
+      icon: 'H1',
+      title: '一级标题',
+      hint: '#',
+      keywords: 'heading title 标题',
+    },
+    {
+      group: '基础',
+      id: 'h2',
+      icon: 'H2',
+      title: '二级标题',
+      hint: '##',
+      keywords: 'heading title 标题',
+    },
+    {
+      group: '基础',
+      id: 'h3',
+      icon: 'H3',
+      title: '三级标题',
+      hint: '###',
+      keywords: 'heading title 标题',
+    },
+    {
+      group: '基础',
+      id: 'h4',
+      icon: 'H4',
+      title: '四级标题',
+      hint: '####',
+      keywords: 'heading title 标题',
+    },
+    {
+      group: '基础',
+      id: 'h5',
+      icon: 'H5',
+      title: '五级标题',
+      hint: '#####',
+      keywords: 'heading title 标题',
+    },
+    {
+      group: '基础',
+      id: 'h6',
+      icon: 'H6',
+      title: '六级标题',
+      hint: '######',
+      keywords: 'heading title 标题',
+    },
+    {
+      group: '基础',
+      id: 'ordered-list',
+      icon: '1.',
+      title: '有序列表',
+      hint: '1. 项目',
+      keywords: 'list number 列表',
+    },
+    {
+      group: '基础',
+      id: 'list',
+      icon: '•',
+      title: '无序列表',
+      hint: '- 项目',
+      keywords: 'list bullet 列表',
+    },
+    {
+      group: '基础',
+      id: 'inline-code',
+      icon: '<>',
+      title: '行内代码',
+      hint: '`code`',
+      keywords: 'code 代码框',
+    },
+    {
+      group: '基础',
+      id: 'code-block',
+      icon: '{}',
+      title: '代码块',
+      hint: '```',
+      keywords: 'code fence 代码',
+    },
+    {
+      group: '基础',
+      id: 'quote',
+      icon: '“',
+      title: '引用',
+      hint: '> 引用',
+      keywords: 'blockquote quote 引用',
+    },
+    {
+      group: '基础',
+      id: 'divider',
+      icon: '—',
+      title: '分隔线',
+      hint: '---',
+      keywords: 'line separator 分隔',
+    },
+    {
+      group: '基础',
+      id: 'link',
+      icon: '↗',
+      title: '链接',
+      hint: 'Ctrl+K',
+      keywords: 'url link 链接',
+    },
+    {
+      group: '常用',
+      id: 'task',
+      icon: '☑',
+      title: '任务列表',
+      hint: '- [ ]',
+      keywords: 'todo check task 任务',
+    },
+    {
+      group: '常用',
+      id: 'details',
+      icon: '▸',
+      title: '折叠块',
+      hint: 'details',
+      keywords: 'collapse fold 折叠列表',
+    },
+    {
+      group: '常用',
+      id: 'image',
+      icon: '▧',
+      title: '图片',
+      hint: '上传本地图片',
+      keywords: 'image photo 图片',
+    },
+    {
+      group: '常用',
+      id: 'table',
+      icon: '▦',
+      title: '表格',
+      hint: '3 × 3',
+      keywords: 'table grid 表格',
+    },
+    {
+      group: '常用',
+      id: 'math',
+      icon: '∑',
+      title: '公式块',
+      hint: '$$',
+      keywords: 'math katex latex 公式',
+    },
+    {
+      group: '常用',
+      id: 'mermaid',
+      icon: '◇',
+      title: '流程图',
+      hint: 'Mermaid',
+      keywords: 'diagram graph mermaid 流程图',
+    },
+  ];
+
+  const slash = {
+    el: null,
+    input: null,
+    list: null,
+    pane: null,
+    range: null,
+    items: [],
+    index: 0,
+    blockId: null,
+  };
+
+  function ensureSlashMenu() {
+    if (slash.el) return slash.el;
+    const menu = document.createElement('div');
+    menu.className = 'slash-menu';
+    menu.hidden = true;
+    menu.innerHTML =
+      '<input class="slash-search" type="text" placeholder="输入关键词" ' +
+      'spellcheck="false" autocomplete="off" aria-label="筛选格式" />' +
+      '<div class="slash-list" role="listbox"></div>';
+    document.body.appendChild(menu);
+    slash.el = menu;
+    slash.input = menu.querySelector('.slash-search');
+    slash.list = menu.querySelector('.slash-list');
+
+    slash.input.addEventListener('input', () => {
+      slash.index = 0;
+      renderSlashMenu();
+    });
+    slash.input.addEventListener('keydown', (event) => {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        slash.index = Math.min(slash.index + 1, slash.items.length - 1);
+        renderSlashMenu();
+      } else if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        slash.index = Math.max(0, slash.index - 1);
+        renderSlashMenu();
+      } else if (event.key === 'Enter') {
+        event.preventDefault();
+        runSlashCommand(slash.items[slash.index]);
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        closeSlashMenu({ restore: true, literal: true });
+      }
+    });
+    slash.list.addEventListener('mousedown', (event) => event.preventDefault());
+    slash.list.addEventListener('click', (event) => {
+      const row = event.target.closest('[data-command]');
+      if (!row) return;
+      runSlashCommand(slash.items.find((item) => item.id === row.dataset.command));
+    });
+    return menu;
+  }
+
+  function renderSlashMenu() {
+    const query = (slash.input?.value || '').trim().toLowerCase();
+    slash.items = SLASH_COMMANDS.filter((item) =>
+      `${item.title} ${item.keywords || ''}`.toLowerCase().includes(query)
+    );
+    slash.index = Math.max(0, Math.min(slash.index, slash.items.length - 1));
+    slash.list.innerHTML = '';
+    if (!slash.items.length) {
+      slash.list.innerHTML = '<div class="slash-empty">没有匹配的格式</div>';
+      return;
+    }
+    let group = '';
+    slash.items.forEach((item, index) => {
+      if (item.group !== group) {
+        group = item.group;
+        const heading = document.createElement('div');
+        heading.className = 'slash-group';
+        heading.textContent = group;
+        slash.list.appendChild(heading);
+      }
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'slash-item' + (index === slash.index ? ' active' : '');
+      row.dataset.command = item.id;
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', index === slash.index ? 'true' : 'false');
+      const icon = document.createElement('span');
+      icon.className = 'slash-icon';
+      icon.textContent = item.icon;
+      const text = document.createElement('span');
+      text.className = 'slash-title';
+      text.textContent = item.title;
+      const hint = document.createElement('span');
+      hint.className = 'slash-hint';
+      hint.textContent = item.hint;
+      row.append(icon, text, hint);
+      row.addEventListener('mouseenter', () => {
+        slash.index = index;
+        slash.list.querySelectorAll('.slash-item').forEach((node, at) => {
+          node.classList.toggle('active', at === index);
+        });
+      });
+      slash.list.appendChild(row);
+    });
+    slash.list.querySelector('.slash-item.active')?.scrollIntoView({ block: 'nearest' });
+  }
+
+  function positionSlashMenu(range, pane) {
+    const menu = slash.el;
+    if (!menu) return;
+    let rect = range?.getBoundingClientRect?.();
+    if (!rect || (!rect.width && !rect.height)) rect = pane.host.getBoundingClientRect();
+    const gap = 8;
+    const width = menu.offsetWidth || 330;
+    const height = Math.min(menu.offsetHeight || 430, window.innerHeight - gap * 2);
+    let left = rect.left;
+    let top = rect.bottom + gap;
+    if (left + width > window.innerWidth - gap) left = window.innerWidth - width - gap;
+    if (top + height > window.innerHeight - gap) top = Math.max(gap, rect.top - height - gap);
+    menu.style.left = `${Math.max(gap, Math.round(left))}px`;
+    menu.style.top = `${Math.max(gap, Math.round(top))}px`;
+  }
+
+  function openSlashMenu(pane) {
+    const selection = window.getSelection();
+    if (!pane?.vditor || !selection?.rangeCount || !selection.isCollapsed) return false;
+    if (selectionInCodeBlock(selection)) return false;
+    const range = selection.getRangeAt(0).cloneRange();
+    slash.pane = pane;
+    slash.range = range;
+    slash.blockId = blockAtSelection(pane)?.id || null;
+    const menu = ensureSlashMenu();
+    slash.input.value = '';
+    slash.index = 0;
+    renderSlashMenu();
+    menu.hidden = false;
+    positionSlashMenu(range, pane);
+    slash.input.focus();
+    return true;
+  }
+
+  function closeSlashMenu({ restore = false, literal = false } = {}) {
+    const pane = slash.pane;
+    if (slash.el) slash.el.hidden = true;
+    if (restore) restoreSlashSelection();
+    slash.pane = null;
+    slash.range = null;
+    slash.blockId = null;
+    if (literal && pane?.vditor) {
+      pane.vditor.insertValue('/');
+      onVditorInput(pane);
+    }
+  }
+
+  function restoreSlashSelection() {
+    const pane = slash.pane;
+    const range = slash.range;
+    if (!pane || !range || !range.startContainer?.isConnected) return false;
+    const editable = richSurface(pane);
+    editable?.focus();
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return true;
+  }
+
+  function insertSlashMarkdown(pane, markdown) {
+    pane.vditor.insertValue(markdown);
+    onVditorInput(pane);
+    schedulePaneEnhancements(pane);
+  }
+
+  function chooseSlashImage(pane) {
+    const picker = document.createElement('input');
+    picker.type = 'file';
+    picker.accept = 'image/*';
+    picker.multiple = true;
+    picker.addEventListener('change', () => {
+      if (picker.files?.length) handleImageUpload(pane, picker.files);
+    });
+    picker.click();
+  }
+
+  function runSlashCommand(command) {
+    if (!command || !slash.pane) return;
+    const pane = slash.pane;
+    restoreSlashSelection();
+    closeSlashMenu();
+    if (
+      /^h[1-6]$/.test(command.id) ||
+      ['paragraph', 'ordered-list', 'list', 'inline-code', 'quote', 'link'].includes(command.id)
+    ) {
+      runFormatAction(pane, command.id);
+    } else if (command.id === 'code-block') {
+      insertSlashMarkdown(pane, '\n```text\n在这里输入代码\n```\n');
+    } else if (command.id === 'divider') {
+      insertSlashMarkdown(pane, '\n---\n');
+    } else if (command.id === 'task') {
+      insertSlashMarkdown(pane, '\n- [ ] 待办事项\n');
+    } else if (command.id === 'details') {
+      // No blank lines inside: a blank line ends the raw HTML block, which would
+      // leave the body outside the fold instead of inside it.
+      insertSlashMarkdown(pane, '\n<details>\n<summary>折叠标题</summary>\n折叠内容\n</details>\n');
+    } else if (command.id === 'image') {
+      chooseSlashImage(pane);
+    } else if (command.id === 'table') {
+      insertSlashMarkdown(
+        pane,
+        '\n| 列 1 | 列 2 | 列 3 |\n| --- | --- | --- |\n| 内容 | 内容 | 内容 |\n'
+      );
+    } else if (command.id === 'math') {
+      insertSlashMarkdown(pane, '\n$$\nE = mc^2\n$$\n');
+    } else if (command.id === 'mermaid') {
+      insertSlashMarkdown(pane, '\n```mermaid\ngraph TD\n  A[开始] --> B[结束]\n```\n');
+    }
+    setTimeout(() => {
+      refreshBlockModel(pane);
+      richSurface(pane)?.focus();
+    }, 0);
+  }
+
+  function hideCodeCopyButton(pane) {
+    const button = pane?.codeCopyButton;
+    if (!button) return;
+    button.classList.remove('visible');
+    button._block = null;
+  }
+
+  function ensureExternalCodeCopyButton(pane) {
+    if (pane.codeCopyButton?.isConnected) return pane.codeCopyButton;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'md-code-copy';
+    button.dataset.editorUi = 'true';
+    button.textContent = '复制';
+    button.title = '复制代码';
+    button.addEventListener('pointerleave', () => hideCodeCopyButton(pane));
+    button.addEventListener('blur', () => hideCodeCopyButton(pane));
+    button.addEventListener('mousedown', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    button.addEventListener('click', async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const block = button._block;
+      const code = block?.querySelector('pre code, code');
+      const text = (code?.innerText || code?.textContent || '').replace(/\n$/, '');
+      if (!block || !text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        button.textContent = '已复制';
+        button.classList.add('copied');
+        setTimeout(() => {
+          button.textContent = '复制';
+          button.classList.remove('copied');
+        }, 1400);
+      } catch {
+        button.textContent = '复制失败';
+        setTimeout(() => {
+          button.textContent = '复制';
+        }, 1400);
+      }
+    });
+    pane.host.appendChild(button);
+    pane.codeCopyButton = button;
+    return button;
+  }
+
+  function showCodeCopyButton(pane, block) {
+    const button = ensureExternalCodeCopyButton(pane);
+    const hostRect = pane.host.getBoundingClientRect();
+    const blockRect = block.getBoundingClientRect();
+    button._block = block;
+    button.style.left = `${blockRect.right - hostRect.left + pane.host.scrollLeft - 68}px`;
+    button.style.top = `${blockRect.top - hostRect.top + pane.host.scrollTop + 8}px`;
+    button.classList.add('visible');
+  }
+
+  // ── Block handles: hover a block to move it, Lark-style ──
+  /*
+   * The handle lives in the pane host, outside contenteditable, and reorders by
+   * moving the block element itself. Vditor then re-serialises the DOM through
+   * Lute, so a move is expressed in the markdown exactly as a manual cut/paste
+   * would be — no block ids or wrappers are written to the file.
+   */
+  function hideBlockHandle(pane) {
+    const handle = pane?.blockHandle;
+    if (!handle) return;
+    handle.classList.remove('visible');
+    handle._block = null;
+  }
+
+  function moveBlock(pane, node, direction) {
+    if (!node?.parentElement) return false;
+    const sibling = direction < 0 ? node.previousElementSibling : node.nextElementSibling;
+    if (!sibling || sibling.classList?.contains('vditor-panel')) return false;
+    if (direction < 0) sibling.before(node);
+    else sibling.after(node);
+    onVditorInput(pane);
+    schedulePaneEnhancements(pane);
+    showToast(direction < 0 ? '块已上移' : '块已下移');
+    return true;
+  }
+
+  function ensureBlockHandle(pane) {
+    if (pane.blockHandle?.isConnected) return pane.blockHandle;
+    const handle = document.createElement('div');
+    handle.className = 'md-block-handle';
+    handle.setAttribute('aria-hidden', 'true');
+    handle.innerHTML =
+      '<button type="button" class="mbh-btn" data-move="up" title="上移此块" tabindex="-1">⌃</button>' +
+      '<button type="button" class="mbh-grip" draggable="true" title="拖动以移动此块" tabindex="-1">⠿</button>' +
+      '<button type="button" class="mbh-btn" data-move="down" title="下移此块" tabindex="-1">⌄</button>';
+    handle.addEventListener('mousedown', (event) => event.preventDefault());
+    handle.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-move]');
+      if (!button || !handle._block) return;
+      moveBlock(pane, handle._block, button.dataset.move === 'up' ? -1 : 1);
+    });
+
+    const grip = handle.querySelector('.mbh-grip');
+    grip.addEventListener('dragstart', (event) => {
+      if (!handle._block) return;
+      pane.draggingBlock = handle._block;
+      handle.classList.add('dragging');
+      handle._block.classList.add('md-block-dragging');
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', 'md-block');
+    });
+    grip.addEventListener('dragend', () => {
+      handle.classList.remove('dragging');
+      pane.draggingBlock?.classList.remove('md-block-dragging');
+      pane.blocks?.forEach((block) =>
+        block.node.classList.remove('md-block-drop-before', 'md-block-drop-after')
+      );
+      pane.draggingBlock = null;
+      schedulePaneEnhancements(pane);
+    });
+
+    pane.host.appendChild(handle);
+    pane.blockHandle = handle;
+    return handle;
+  }
+
+  function showBlockHandle(pane, node) {
+    if (!node) return;
+    const handle = ensureBlockHandle(pane);
+    const hostRect = pane.host.getBoundingClientRect();
+    const rect = node.getBoundingClientRect();
+    handle._block = node;
+    handle.style.left = `${rect.left - hostRect.left + pane.host.scrollLeft - 42}px`;
+    handle.style.top = `${rect.top - hostRect.top + pane.host.scrollTop}px`;
+    handle.classList.add('visible');
+  }
+
+  function topLevelBlockFrom(pane, target) {
+    const surface = richSurface(pane);
+    if (!surface || !target) return null;
+    let node = target.nodeType === 1 ? target : target.parentElement;
+    if (!node || !surface.contains(node)) return null;
+    while (node.parentElement && node.parentElement !== surface) node = node.parentElement;
+    return node.parentElement === surface ? node : null;
+  }
+
+  function setupBlockDragTargets(pane) {
+    pane.host.addEventListener('dragover', (event) => {
+      if (!pane.draggingBlock) return;
+      const target = topLevelBlockFrom(pane, event.target);
+      if (!target || target === pane.draggingBlock) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+      const rect = target.getBoundingClientRect();
+      const after = event.clientY > rect.top + rect.height / 2;
+      pane.blocks?.forEach((block) =>
+        block.node.classList.remove('md-block-drop-before', 'md-block-drop-after')
+      );
+      target.classList.add(after ? 'md-block-drop-after' : 'md-block-drop-before');
+    });
+    pane.host.addEventListener('drop', (event) => {
+      if (!pane.draggingBlock) return;
+      const target = topLevelBlockFrom(pane, event.target);
+      pane.blocks?.forEach((block) =>
+        block.node.classList.remove('md-block-drop-before', 'md-block-drop-after')
+      );
+      if (!target || target === pane.draggingBlock) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const rect = target.getBoundingClientRect();
+      if (event.clientY > rect.top + rect.height / 2) target.after(pane.draggingBlock);
+      else target.before(pane.draggingBlock);
+      onVditorInput(pane);
+      schedulePaneEnhancements(pane);
+      showToast('块已移动');
+    });
+  }
+
+  function schedulePaneEnhancements(pane) {
+    if (!pane) return;
+    clearTimeout(pane.enhancementTimer);
+    pane.enhancementTimer = setTimeout(() => {
+      if (!pane.host?.isConnected) return;
+      refreshBlockModel(pane);
+      pane.host
+        .querySelectorAll('.vditor-wysiwyg__preview .vditor-copy')
+        .forEach((node) => node.remove());
+    }, 90);
+  }
+
+  function scheduleAllPaneEnhancements() {
+    state.panes.forEach((pane) => schedulePaneEnhancements(pane));
+  }
+
+  function setupPaneEnhancementEvents(pane) {
+    if (!pane?.host || pane.enhancementEventsBound) return;
+    pane.enhancementEventsBound = true;
+    setupBlockDragTargets(pane);
+
+    pane.host.addEventListener('pointermove', (event) => {
+      if (pane.draggingBlock) return;
+      const code = event.target.closest?.('[data-type="code-block"]');
+      if (code && pane.host.contains(code)) showCodeCopyButton(pane, code);
+      const block = topLevelBlockFrom(pane, event.target);
+      if (block) showBlockHandle(pane, block);
+    });
+    pane.host.addEventListener('pointerleave', (event) => {
+      if (pane.blockHandle?.contains(event.relatedTarget)) return;
+      if (pane.codeCopyButton?.contains(event.relatedTarget)) return;
+      hideCodeCopyButton(pane);
+      hideBlockHandle(pane);
+    });
+    pane.host.addEventListener(
+      'scroll',
+      () => {
+        hideCodeCopyButton(pane);
+        hideBlockHandle(pane);
+      },
+      { passive: true }
+    );
+    pane.host.addEventListener('focusout', () => schedulePaneEnhancements(pane));
+  }
+
+  /**
+   * Copying out of the editor must carry the document, not the editor's own
+   * controls. Only chrome inside Vditor's generated preview wrapper is dropped —
+   * a container Lute never produces from user markdown — so raw HTML written by
+   * the author survives verbatim.
+   */
+  function setupCleanEditorCopy() {
+    document.addEventListener(
+      'copy',
+      (event) => {
+        const selection = window.getSelection();
+        if (!selection?.rangeCount || selection.isCollapsed) return;
+        const pane = paneFromNode(selection.anchorNode);
+        if (!pane || pane !== paneFromNode(selection.focusNode)) return;
+        const fragment = selection.getRangeAt(0).cloneContents();
+        const holder = document.createElement('div');
+        holder.appendChild(fragment);
+        holder
+          .querySelectorAll(
+            '.vditor-wysiwyg__preview .vditor-copy, .md-code-copy, .md-block-handle'
+          )
+          .forEach((node) => node.remove());
+        holder
+          .querySelectorAll('[contenteditable]')
+          .forEach((node) => node.removeAttribute('contenteditable'));
+        event.clipboardData?.setData('text/plain', selection.toString());
+        event.clipboardData?.setData('text/html', holder.innerHTML);
+        event.preventDefault();
+      },
+      true
+    );
+  }
+
+  /**
+   * `/` opens the menu where a command is plausible — at the start of a block or
+   * after whitespace. Anywhere else (URLs, paths, dates, fractions) it stays a
+   * literal slash, and Esc puts the character back.
+   */
+  function slashTriggerAllowed(pane) {
+    const selection = window.getSelection();
+    const surface = richSurface(pane);
+    if (!selection?.rangeCount || !selection.isCollapsed || !surface) return false;
+    if (!surface.contains(selection.anchorNode) || selectionInCodeBlock(selection)) return false;
+    let block =
+      selection.anchorNode.nodeType === 1
+        ? selection.anchorNode
+        : selection.anchorNode.parentElement;
+    while (block?.parentElement && block.parentElement !== surface) block = block.parentElement;
+    if (!block || block.parentElement !== surface) return false;
+    const prefix = document.createRange();
+    try {
+      prefix.setStart(block, 0);
+      prefix.setEnd(selection.anchorNode, selection.anchorOffset);
+    } catch {
+      return false;
+    }
+    const before = prefix.toString();
+    return !before || /[\s\u00a0]$/.test(before);
+  }
+
+  function setupSlashCommands() {
+    document.addEventListener(
+      'keydown',
+      (event) => {
+        if (
+          event.key !== '/' ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.altKey ||
+          event.isComposing
+        ) {
+          return;
+        }
+        const pane = paneFromNode(event.target);
+        if (!pane || !slashTriggerAllowed(pane) || !openSlashMenu(pane)) return;
+        event.preventDefault();
+        event.stopPropagation();
+      },
+      true
+    );
+    document.addEventListener('mousedown', (event) => {
+      if (slash.el && !slash.el.hidden && !slash.el.contains(event.target)) closeSlashMenu();
+    });
+    window.addEventListener('resize', () => {
+      closeSlashMenu();
+      scheduleAllPaneEnhancements();
+    });
+  }
+
+  function transitionTheme(theme) {
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (!document.startViewTransition || reduced || !el.html.hasAttribute('data-theme')) {
+      applyTheme(theme);
+      return;
+    }
+    const trigger = $('#btn-theme');
+    const rect = trigger?.getBoundingClientRect();
+    const x = rect ? rect.left + rect.width / 2 : window.innerWidth - 28;
+    const y = rect ? rect.top + rect.height / 2 : 22;
+    const radius = Math.hypot(
+      Math.max(x, window.innerWidth - x),
+      Math.max(y, window.innerHeight - y)
+    );
+    el.html.classList.add('theme-transitioning');
+    const transition = document.startViewTransition(() => applyTheme(theme));
+    transition.ready
+      .then(() =>
+        el.html.animate(
+          { clipPath: [`circle(0 at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
+          {
+            duration: 560,
+            easing: 'cubic-bezier(.2,.8,.2,1)',
+            pseudoElement: '::view-transition-new(root)',
+          }
+        )
+      )
+      .catch(() => {});
+    transition.finished.finally(() => el.html.classList.remove('theme-transitioning'));
+  }
+
+  function setupChromeLayout() {
+    const drag = $('.titlebar-drag');
+    const settings = $('#btn-settings');
+    if (drag && settings) {
+      settings.classList.add('settings-primary');
+      drag.insertBefore(settings, el.windowTitle || drag.firstChild);
+    }
+    if (drag && !$('#btn-expand-sidebar')) {
+      const expand = document.createElement('button');
+      expand.type = 'button';
+      expand.id = 'btn-expand-sidebar';
+      expand.className = 'ghost-btn sm sidebar-expand';
+      expand.textContent = '›';
+      expand.title = '展开资源管理器 (Ctrl+B)';
+      expand.hidden = !state.sidebarCollapsed;
+      expand.addEventListener('click', toggleSidebar);
+      drag.insertBefore(expand, el.windowTitle || drag.firstChild);
+    }
+    const sideHead = $('.side-head');
+    const sideLabel = sideHead?.querySelector('.side-label');
+    const toggle = $('#btn-toggle-sidebar');
+    if (sideHead && toggle) {
+      toggle.classList.add('sidebar-collapse');
+      toggle.textContent = '‹';
+      toggle.title = '收起资源管理器 (Ctrl+B)';
+      sideLabel?.insertAdjacentElement('afterend', toggle);
+    }
+    // The old 打开文件夹 / 新建 / 刷新 strip above the tree is gone, but those
+    // actions cannot be: opening a folder is how the app becomes usable at all.
+    // They move to the title bar, which is the "somewhere else" this asked for.
+    relocateWorkspaceActions();
+    setupExportMenu();
+  }
+
+  function relocateWorkspaceActions() {
+    const actions = $('.titlebar-actions');
+    const anchor = $('#btn-export') || $('#btn-theme');
+    const strip = $('.side-head-actions');
+    if (!actions || !anchor) return;
+    const specs = [
+      { id: '#btn-open-file', title: '打开单个文件 (Ctrl+Shift+N)', label: '📄' },
+      { id: '#btn-open-folder', title: '打开文件夹 (Ctrl+O)', label: '📂' },
+      { id: '#btn-new-file', title: '新建文件 (Ctrl+N)', label: '＋' },
+      { id: '#btn-refresh', title: '刷新文件树', label: '↻' },
+    ];
+    for (const spec of specs) {
+      // Move the original nodes rather than rebuild them: `el.btnNewFile` /
+      // `el.btnRefresh` and the click handlers bound later in bindEvents both
+      // resolve by id, so relocation must not replace the elements.
+      const node = $(spec.id) || strip?.querySelector(spec.id);
+      if (!node) continue;
+      node.classList.add('ghost-btn', 'sm', 'workspace-action');
+      node.hidden = false;
+      node.title = spec.title;
+      node.textContent = spec.label;
+      actions.insertBefore(node, anchor);
+    }
+    strip?.remove();
+  }
+
+  /**
+   * Dropping a folder or a markdown file from the OS opens it. Without this the
+   * only ways in are Ctrl+O and the welcome screen, and Chromium would otherwise
+   * try to navigate the shell away to the dropped file.
+   */
+  function setupWorkspaceDropTarget() {
+    const stop = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    window.addEventListener('dragover', (event) => {
+      if (!event.dataTransfer?.types?.includes('Files')) return;
+      stop(event);
+      event.dataTransfer.dropEffect = 'copy';
+      document.body.classList.add('os-drop-active');
+    });
+    window.addEventListener('dragleave', (event) => {
+      if (event.relatedTarget) return;
+      document.body.classList.remove('os-drop-active');
+    });
+    window.addEventListener('drop', async (event) => {
+      const files = [...(event.dataTransfer?.files || [])];
+      document.body.classList.remove('os-drop-active');
+      if (!files.length) return;
+      // A tab drag inside the app carries our own payload, never OS files.
+      stop(event);
+      if (!isDesktopApp()) {
+        showToast('拖入打开需要在桌面版中使用', 'warn');
+        return;
+      }
+      for (const file of files) {
+        const abs = window.desktop.pathForFile?.(file) || file.path || '';
+        if (!abs) {
+          showToast('无法获取拖入项目的路径', 'error');
+          continue;
+        }
+        try {
+          const kind = await window.desktop.statPath?.(abs);
+          if (kind === 'dir') await confirmOpenFolder(abs);
+          else await openExternalFile(abs);
+        } catch (e) {
+          showToast(`打不开「${file.name}」：${e.message}`, 'error', 6000);
+        }
+      }
+    });
+  }
+
+  function setupExportMenu() {
+    if ($('#btn-export')) return;
+    const actions = $('.titlebar-actions');
+    const theme = $('#btn-theme');
+    if (!actions || !theme) return;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.id = 'btn-export';
+    button.className = 'ghost-btn sm';
+    button.title = '导出';
+    button.setAttribute('aria-haspopup', 'menu');
+    button.textContent = '⇩';
+    actions.insertBefore(button, theme);
+
+    const menu = document.createElement('div');
+    menu.id = 'export-menu';
+    menu.className = 'export-menu';
+    menu.hidden = true;
+    const choices = [
+      ['md', 'Markdown (.md)'],
+      ['docx', 'Word (.docx)'],
+      ['pdf', 'PDF (.pdf)'],
+      ['html', '单文件 HTML (.html)'],
+    ];
+    choices.forEach(([kind, label]) => {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.dataset.export = kind;
+      item.textContent = label;
+      menu.appendChild(item);
+    });
+    document.body.appendChild(menu);
+    const position = () => {
+      const rect = button.getBoundingClientRect();
+      menu.style.right = `${Math.max(8, window.innerWidth - rect.right)}px`;
+      menu.style.top = `${rect.bottom + 6}px`;
+    };
+    button.addEventListener('click', (event) => {
+      event.stopPropagation();
+      menu.hidden = !menu.hidden;
+      if (!menu.hidden) position();
+    });
+    menu.addEventListener('click', (event) => {
+      const item = event.target.closest('[data-export]');
+      if (!item) return;
+      menu.hidden = true;
+      exportAs(item.dataset.export);
+    });
+    document.addEventListener('click', (event) => {
+      if (!menu.hidden && !menu.contains(event.target) && event.target !== button)
+        menu.hidden = true;
+    });
+  }
+
+  function setupEditorEnhancements() {
+    setupChromeLayout();
+    setupSlashCommands();
+    setupCleanEditorCopy();
+    setupWorkspaceDropTarget();
+  }
+
   // ───────── Init ─────────
   async function init() {
     setupErrorReporting();
@@ -6543,13 +7794,13 @@
     setupWindowControls();
     setupFormatting();
     setupLinks();
+    setupEditorEnhancements();
     bindEvents();
+    initUpdateUI();
 
     if (!API_TOKEN) {
       // Every /api call would 403. Say so instead of showing an empty shell.
-      showTokenBanner(
-        '缺少访问令牌：请使用启动时控制台打印的带 ?token=… 的地址打开本页面。'
-      );
+      showTokenBanner('缺少访问令牌：请使用启动时控制台打印的带 ?token=… 的地址打开本页面。');
       el.welcome.hidden = false;
       el.panes.hidden = true;
       return;
@@ -6593,7 +7844,10 @@
               clearTimeout(d.draftTimer);
               writeDraft(d);
             }
-            window.desktop.sendDirtyState(gen, dirty.map((d) => d.path));
+            window.desktop.sendDirtyState(
+              gen,
+              dirty.map((d) => d.path)
+            );
           } catch {
             window.desktop.sendDirtyState(gen, []);
           }

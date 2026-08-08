@@ -3,13 +3,14 @@
 本地文件夹即工作区的 Markdown 编辑器：Electron 桌面壳 + 本机 HTTP 服务 + 原生 JS 前端，编辑内核是 [Vditor](https://github.com/Vanessa219/vditor) 的纯所见即所得模式。
 
 - **磁盘上永远是纯 `.md`**：没有私有格式、没有数据库、没有边车文件，随时可以换用别的编辑器。
-- **完全离线**：不请求任何 CDN / 远程接口，无账号、无遥测。依赖（Vditor、highlight.js）随包分发。
+- **编辑完全离线**：不请求 CDN，无账号、无遥测；只有用户检查更新或启动后的静默版本检查会访问 GitHub Releases。
 - **文件夹工作区**：树浏览、增删改名、全局搜索、图片粘贴落盘、磁盘变更自动刷新。
+- **文件直接打开**：可用按钮、系统文件关联或拖放打开单个文件；图片与常见音视频直接预览。
 - **多标签 + 最多 3 分栏**、悬停大纲、深浅主题、导出 PDF / 单文件 HTML / Markdown 副本。
 
 不做的事：云同步、协作、插件市场、移动端。
 
-当前版本 v1.1.0。开发与验证都在 Windows 11 上进行，macOS / Linux 未验证（见"已知限制"）。
+当前版本 v1.3.0。开发与验证都在 Windows 11 上进行，macOS / Linux 未验证（见"已知限制"）。
 
 ---
 
@@ -108,15 +109,19 @@ npm run dist:portable  # 只出便携版
 
 | 文件 | 说明 |
 | --- | --- |
-| `Markdown本地编辑器-1.1.0-x64.exe` | NSIS 安装包，约 84MB。非一键、可改安装目录、装到当前用户（不要求管理员）、建桌面与开始菜单快捷方式、注册 `.md`/`.markdown`/`.mdx` 关联 |
-| `Markdown本地编辑器-1.1.0-portable.exe` | 便携版，约 84MB，解压到临时目录后运行，不写注册表、不注册文件关联 |
+| `Markdown本地编辑器-1.3.0-x64.exe` | NSIS 安装包。非一键、可改安装目录、装到当前用户（不要求管理员）、建桌面与开始菜单快捷方式、注册 `.md`/`.markdown`/`.mdx` 关联 |
+| `Markdown本地编辑器-1.3.0-portable.exe` | 便携版，解压到临时目录后运行，不写注册表、不注册文件关联 |
 | `release/win-unpacked/` | `--dir` 的免安装目录，冒烟验证用 |
 
 打包清单见 `package.json` 的 `build.files`：只带 `electron/`、`server/`、`public/`、`package.json`，`samples/` 和 sourcemap 被排除。
 虽然开了 `asar`，Vditor 是从 `node_modules/vditor` 目录直接服务出去的，所以生产依赖会一并打进 asar。
 
 **没有代码签名**：`no signing info identified, signing is skipped`。首次运行 Windows SmartScreen 会拦一次（"更多信息 → 仍要运行"）。
-自动更新也因此没做——见 ROADMAP 里 electron-updater 那条。
+设置页可通过 GitHub Releases 检查并下载更新。由于目前没有代码签名，安装更新时仍可能出现 SmartScreen 提示。
+
+## 分支与发布
+
+开发必须遵循 [GitFlow 与发布工作流](docs/GITFLOW.md)，自动化代理还必须遵循 [AGENTS.md](AGENTS.md)。`dev` 用于集成，`main` 只保存可发布版本；`v*` 标签触发 GitHub Actions 构建并发布 Windows 安装包和便携版。
 
 ### 打包后必须单独验证
 
@@ -212,6 +217,7 @@ markdowedit/
 | `Ctrl+P` | 按文件名模糊快速打开 |
 | `Ctrl+N` | 新建文件 |
 | `Ctrl+O` | 打开文件夹 |
+| `Ctrl+Shift+N` | 打开单个文件 |
 | `Ctrl+W` | 关闭当前标签（不是关窗口） |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 在当前分栏内切换标签 |
 | `Ctrl+B` | 显示 / 隐藏资源管理器 |
@@ -245,7 +251,7 @@ markdowedit/
 - 没有格式化工具条 / 格式快捷键；`Ctrl+B` 被"收起侧栏"占用。
 - 切主题、切标签会重建编辑器，撤销历史、光标和滚动位置会丢。
 - 数学公式（KaTeX）和 Mermaid 都不渲染；代码块预览是关掉的。
-- 大文件没有降级策略，几 MB 的文档在所见即所得模式下会很卡。
+- 超过 5 万字符的 Markdown 会自动降级为纯文本编辑；强制使用富文本仍可能卡顿。
 - 只按 UTF-8 读写，GBK 等旧编码的中文文件会乱码。
 
 集成：
@@ -253,7 +259,7 @@ markdowedit/
 - 双击 `.md` 不会用本应用打开（没做文件关联、启动参数和单实例锁）。
 - 会话恢复只恢复工作区，不恢复标签、分栏和滚动位置。
 - 窗口大小 / 位置不记忆；应用图标还是 Electron 默认图标。
-- 没有自动更新，没有错误日志落盘。
+- 在线更新只支持公开 GitHub Release；私有仓库需要额外的认证方案。
 
 工程：
 
@@ -261,8 +267,6 @@ markdowedit/
 - 没有端到端（真开应用点一遍）的自动化测试，`test/` 只覆盖服务端 API 和前端纯函数。
 - 没有 CI；lint 与 format 的现状见上文"代码风格"。
 - 每次输入都会全量重建文件树，工作区文件多时有可感的开销。
-
-更完整、排过优先级的清单在 [`ROADMAP.md`](./ROADMAP.md)。
 
 ---
 

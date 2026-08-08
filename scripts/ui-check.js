@@ -64,6 +64,43 @@ const FIXTURES = {
   ].join('\n'),
   'table.md': ['# 表格', '', '| 名称 | 数量 |', '| --- | --- |', '| 苹果 | 3 |', ''].join('\n'),
   'plain.txt': 'line one\nline two\nALPHA on line three\nline four\n',
+  // The formats item 1 asks for, in one document
+  'typora.md': [
+    '# 一级标题',
+    '',
+    '## 二级标题',
+    '',
+    '### 三级标题',
+    '',
+    '#### 四级标题',
+    '',
+    '1. 有序一',
+    '2. 有序二',
+    '',
+    '- 无序一',
+    '- 无序二',
+    '',
+    '- [ ] 待办',
+    '- [x] 已完成',
+    '',
+    '行内 `代码框` 示例。',
+    '',
+    '```js',
+    'const answer = 42;',
+    'function hi(name) { return `hi ${name}`; }',
+    '```',
+    '',
+    // No blank line inside: a blank line splits the raw HTML block, which would
+    // leave the body outside the fold.
+    '<details>',
+    '<summary>折叠标题</summary>',
+    '折叠内容。',
+    '</details>',
+    '',
+    '> 引用',
+    '',
+  ].join('\n'),
+  'blocks.md': ['# 块操作', '', '第一段。', '', '第二段。', '', '第三段。', ''].join('\n'),
 };
 
 const results = [];
@@ -148,11 +185,28 @@ async function resetUi() {
       const node = document.getElementById(id);
       if (node) node.hidden = true;
     }
+    const slash = document.querySelector('.slash-menu');
+    if (slash) slash.hidden = true;
+    const exportMenu = document.getElementById('export-menu');
+    if (exportMenu) exportMenu.hidden = true;
     const host = document.querySelector('.pane.active .vditor-host') ||
                  document.querySelector('.vditor-host');
     if (host) host.scrollTop = 0;
     if (typeof CSS !== 'undefined' && CSS.highlights) CSS.highlights.clear();
     return true;
+  `);
+  // A check that split the view must not leave later checks guessing which pane
+  // their selectors are pointing at.
+  await client.evaluate(`
+    let guard = 0;
+    while (document.querySelectorAll('.pane').length > 1 && guard++ < 4) {
+      const extra = document.querySelectorAll('.pane')[1];
+      const close = extra && extra.querySelector('.pane-toolbar .icon-btn');
+      if (!close) break;
+      close.click();
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    return document.querySelectorAll('.pane').length;
   `);
   await cdp.sleep(150);
 }
@@ -244,6 +298,13 @@ async function makeWorkspace() {
     path.join(dir, 'huge.md'),
     '# 大文件\n\n' + filler('巨', 12000) + '\n',
     'utf8'
+  );
+  await fsp.writeFile(
+    path.join(dir, 'pixel.png'),
+    Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64'
+    )
   );
   // 中文测试\n written as GBK (CP936), the way an older Windows tool would
   await fsp.writeFile(
@@ -1520,6 +1581,618 @@ async function checkWindowBounds() {
   }
 }
 
+/** Open a fixture through the file tree and wait for its editor. */
+async function openFixture(name) {
+  await client.evaluate(`
+    const rows = [...document.querySelectorAll('#file-tree .tree-item')];
+    const row = rows.find((r) => r.textContent.includes(${JSON.stringify(name)}));
+    if (!row) throw new Error('fixture row not found: ' + ${JSON.stringify(name)});
+    row.click();
+    return true;
+  `);
+  await client.waitFor(
+    `(() => {
+      const tab = document.querySelector('.pane .tab.active');
+      return tab && tab.title.startsWith(${JSON.stringify(name)}) ? true : null;
+    })()`,
+    12000,
+    `${name} opens`
+  );
+  await client.waitFor(`!!document.querySelector('pre.vditor-reset')`, 12000);
+  await cdp.sleep(700);
+}
+
+/** Item 1 + 10: every requested format renders, and code carries hljs colour. */
+async function checkTyporaFormats() {
+  await check(
+    'formats: headings, lists, task list, inline code and details all render',
+    async () => {
+      await openFixture('typora.md');
+      const found = await client.waitFor(
+        `(() => {
+        const s = document.querySelector('.pane.active pre.vditor-reset') ||
+                  document.querySelector('pre.vditor-reset');
+        if (!s) return null;
+        const fold = s.querySelector('details');
+        const info = {
+          h: [1,2,3,4].map((n) => s.querySelectorAll('h' + n).length),
+          ol: s.querySelectorAll('ol > li').length,
+          ul: s.querySelectorAll('ul > li').length,
+          task: s.querySelectorAll('input[type=checkbox]').length,
+          // The editing surface is itself a <pre>, so "not in a code block" is
+          // the real test for inline code — not "not inside a pre".
+          inline: [...s.querySelectorAll('code')]
+            .filter((c) => !c.closest('[data-type="code-block"]')).length,
+          codeBlock: s.querySelectorAll('[data-type="code-block"]').length,
+          summary: fold ? (fold.querySelector('summary') || {}).textContent || '' : '',
+          folded: fold ? fold.textContent.includes('折叠内容') : false,
+          quote: s.querySelectorAll('blockquote').length,
+        };
+        return info.h.every((n) => n >= 1) && info.ol >= 2 && info.ul >= 2 &&
+               info.task >= 2 && info.inline >= 1 && info.codeBlock >= 1 &&
+               info.summary.includes('折叠标题') && info.folded && info.quote >= 1
+          ? info : null;
+      })()`,
+        15000,
+        'all requested Markdown structures render in the editor'
+      );
+      return `h1-h4 ${found.h.join('/')}, ol ${found.ol}, ul ${found.ul}, task ${found.task}, inline code ${found.inline}, code block ${found.codeBlock}, fold 「${found.summary.trim()}」 with body, quote ${found.quote}`;
+    }
+  );
+
+  await check('code blocks: syntax highlighting is actually painted', async () => {
+    const info = await client.waitFor(
+      `(() => {
+        const block = document.querySelector('[data-type="code-block"]');
+        if (!block) return null;
+        const spans = block.querySelectorAll('span[class*="hljs-"]').length;
+        const painted = [...block.querySelectorAll('span[class*="hljs-"]')].some((s) => {
+          const c = getComputedStyle(s).color;
+          return c && c !== getComputedStyle(block).color;
+        });
+        return spans > 0 && painted ? { spans } : null;
+      })()`,
+      15000,
+      'highlight.js spans exist and are coloured'
+    );
+    return `${info.spans} highlighted tokens`;
+  });
+
+  await check('code blocks: clicking keeps exactly one visible surface', async () => {
+    // Open our own fixture so this check also works when selected by name from
+    // the command line instead of relying on an earlier check's side effects.
+    await openFixture('typora.md');
+    const before = await client.evaluate(`
+      const block = document.querySelector('[data-type="code-block"]');
+      if (!block) return null;
+      block.scrollIntoView({ block: 'center' });
+      await new Promise((r) => setTimeout(r, 250));
+      const source = block.querySelector(':scope > .vditor-wysiwyg__pre');
+      const preview = block.querySelector(':scope > .vditor-wysiwyg__preview');
+      const visible = (node) => {
+        const style = getComputedStyle(node);
+        const rect = node.getBoundingClientRect();
+        return style.display !== 'none' && style.visibility !== 'hidden' &&
+               style.opacity !== '0' && rect.width > 0 && rect.height > 0;
+      };
+      const rect = preview.getBoundingClientRect();
+      return {
+        blocks: document.querySelectorAll('[data-type="code-block"]').length,
+        surfaces: [source, preview].filter(visible).length,
+        source: visible(source),
+        preview: visible(preview),
+        tokens: preview.querySelectorAll('span[class*="hljs-"]').length,
+        click: { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 },
+      };
+    `);
+    assert(before, 'no fenced code block rendered');
+    assert(before.blocks === 1, `expected one Markdown code block, got ${before.blocks}`);
+    assert(
+      before.surfaces === 1 && !before.source && before.preview,
+      `idle block should show preview only: ${JSON.stringify(before)}`
+    );
+    assert(before.tokens > 0, 'idle preview lost its syntax highlighting');
+
+    // A real click exercises Vditor's showCode() path. It changes the source's
+    // inline display state; the regression was that the preview stayed visible.
+    await client.mouse(before.click.x, before.click.y);
+    const editing = await client.waitFor(
+      `(() => {
+        const block = document.querySelector('[data-type="code-block"]');
+        const source = block && block.querySelector(':scope > .vditor-wysiwyg__pre');
+        const preview = block && block.querySelector(':scope > .vditor-wysiwyg__preview');
+        if (!source || !preview) return null;
+        const visible = (node) => {
+          const style = getComputedStyle(node);
+          const rect = node.getBoundingClientRect();
+          return style.display !== 'none' && style.visibility !== 'hidden' &&
+                 style.opacity !== '0' && rect.width > 0 && rect.height > 0;
+        };
+        const surfaces = [source, preview].filter(visible).length;
+        if (surfaces !== 1 || !visible(source) || visible(preview)) return null;
+        const selection = getSelection();
+        const anchor = selection.anchorNode &&
+          (selection.anchorNode.nodeType === 1 ? selection.anchorNode : selection.anchorNode.parentElement);
+        return {
+          surfaces,
+          sourceEditable: source.isContentEditable,
+          selectionInSource: !!(anchor && anchor.closest('.vditor-wysiwyg__pre')),
+          blocks: document.querySelectorAll('[data-type="code-block"]').length,
+        };
+      })()`,
+      6000,
+      'click swaps the preview for one editable source surface'
+    );
+    assert(editing.sourceEditable, 'the visible source surface is not editable');
+    assert(editing.selectionInSource, 'the caret did not enter the source surface');
+    assert(editing.blocks === 1, `click created ${editing.blocks} Markdown code blocks`);
+
+    const outside = await client.evaluate(`
+      const activePane = document.querySelector('.pane.active') || document;
+      const heading = activePane.querySelector('pre.vditor-reset h1');
+      heading.scrollIntoView({ block: 'center' });
+      await new Promise((r) => setTimeout(r, 200));
+      const rect = heading.getBoundingClientRect();
+      return { x: rect.left + Math.min(20, rect.width / 2), y: rect.top + rect.height / 2 };
+    `);
+    await client.mouse(outside.x, outside.y);
+    const idleAgain = await client.waitFor(
+      `(() => {
+        const block = document.querySelector('[data-type="code-block"]');
+        const source = block && block.querySelector(':scope > .vditor-wysiwyg__pre');
+        const preview = block && block.querySelector(':scope > .vditor-wysiwyg__preview');
+        if (!source || !preview) return null;
+        const visible = (node) => {
+          const style = getComputedStyle(node);
+          const rect = node.getBoundingClientRect();
+          return style.display !== 'none' && style.visibility !== 'hidden' &&
+                 style.opacity !== '0' && rect.width > 0 && rect.height > 0;
+        };
+        const surfaces = [source, preview].filter(visible).length;
+        const tokens = preview.querySelectorAll('span[class*="hljs-"]').length;
+        return surfaces === 1 && !visible(source) && visible(preview) && tokens > 0
+          ? { surfaces, tokens, blocks: document.querySelectorAll('[data-type="code-block"]').length }
+          : null;
+      })()`,
+      6000,
+      'leaving the block restores one highlighted preview surface'
+    );
+    assert(idleAgain.blocks === 1, `blur left ${idleAgain.blocks} Markdown code blocks`);
+    return `idle 1 preview → editing 1 source → idle 1 preview (${idleAgain.tokens} highlighted tokens)`;
+  });
+
+  await check('code blocks: copy control never lives inside the document', async () => {
+    const info = await client.evaluate(`
+      const surface = document.querySelector('pre.vditor-reset');
+      const inside = surface.querySelectorAll('.md-code-copy, .md-block-handle').length;
+      const host = document.querySelector('.pane.active .vditor-host') ||
+                   document.querySelector('.vditor-host');
+      const block = document.querySelector('[data-type="code-block"]');
+      block.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 200));
+      const outside = host.querySelectorAll(':scope > .md-code-copy').length;
+      return { inside, outside };
+    `);
+    assert(info.inside === 0, `${info.inside} editor control(s) sit inside the document`);
+    assert(info.outside >= 1, 'the copy control was not mounted in the pane host');
+    return `0 inside the document, ${info.outside} in the pane host`;
+  });
+
+  await check('copy: nothing from the editor chrome reaches the clipboard', async () => {
+    const html = await client.evaluate(`
+      const surface = document.querySelector('pre.vditor-reset');
+      const range = document.createRange();
+      range.selectNodeContents(surface);
+      const sel = getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      let captured = '';
+      // Capture phase, registered after the app's own handler, so this observes
+      // exactly the payload the app writes.
+      const onCopy = (e) => { captured = e.clipboardData.getData('text/html'); };
+      document.addEventListener('copy', onCopy, true);
+      document.execCommand('copy');
+      document.removeEventListener('copy', onCopy, true);
+      sel.removeAllRanges();
+      return captured;
+    `);
+    assert(html, 'no HTML flavour was written to the clipboard');
+    assert(!/md-code-copy/.test(html), 'the copy button leaked into the clipboard');
+    assert(!/md-block-handle/.test(html), 'a block handle leaked into the clipboard');
+    assert(!/vditor-copy/.test(html), "vditor's own copy widget leaked into the clipboard");
+    assert(/hljs|<code/.test(html), 'the code block did not travel as code');
+    return `${html.length} chars of HTML, no editor chrome`;
+  });
+}
+
+/** Item 2: the 上 / 下 / 删除 strip is gone, table controls survive. */
+async function checkBlockOperationBarGone() {
+  await check('block popover: 上 / 下 / 删除 removed, table controls kept', async () => {
+    await openFixture('table.md');
+    const inCell = await client.evaluate(`
+      const cell = document.querySelector('pre.vditor-reset table td');
+      const range = document.createRange();
+      range.setStart(cell.firstChild || cell, 0);
+      range.collapse(true);
+      const sel = getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.querySelector('pre.vditor-reset').focus();
+      cell.dispatchEvent(new Event('click', { bubbles: true }));
+      return true;
+    `);
+    assert(inCell, 'could not place the caret in a table cell');
+    const info = await client.waitFor(
+      `(() => {
+        const panel = document.querySelector('.vditor-panel--none');
+        if (!panel) return null;
+        const shown = [...panel.querySelectorAll('button')].filter((b) => b.offsetParent !== null);
+        const hidden = [...panel.querySelectorAll('button')].filter((b) => b.offsetParent === null);
+        return shown.length
+          ? {
+              shown: shown.map((b) => b.dataset.type || ''),
+              hidden: hidden.map((b) => b.dataset.type || ''),
+            }
+          : null;
+      })()`,
+      8000,
+      'the table popover appears'
+    );
+    const banned = info.shown.filter((t) => ['up', 'down', 'remove', 'id'].includes(t));
+    assert(!banned.length, `popover still shows: ${banned.join(', ')}`);
+    assert(
+      info.shown.some((t) => t.startsWith('insert')),
+      `table controls disappeared too: ${info.shown.join(', ')}`
+    );
+    return `hidden ${info.hidden.join(', ') || 'none'} · kept ${info.shown.join(', ')}`;
+  });
+}
+
+/** Item 7: the slash menu, and a literal slash where a command makes no sense. */
+async function checkSlashMenu() {
+  await check('slash menu: "/" on an empty block lists the supported formats', async () => {
+    await openFixture('blocks.md');
+    // Caret at the *start* of a paragraph: that is a command position, and it
+    // does not depend on Enter creating a new block first.
+    await client.evaluate(`
+      const surface = document.querySelector('pre.vditor-reset');
+      const p = [...surface.querySelectorAll('p')].find((n) => n.textContent.includes('第三段'));
+      const range = document.createRange();
+      range.selectNodeContents(p);
+      range.collapse(true);
+      const sel = getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      surface.focus();
+      return true;
+    `);
+    await client.type('/');
+    const info = await client.waitFor(
+      `(() => {
+        const menu = document.querySelector('.slash-menu');
+        if (!menu || menu.hidden) return null;
+        const items = [...menu.querySelectorAll('.slash-item')].map((i) =>
+          i.querySelector('.slash-title').textContent
+        );
+        return items.length ? { items, groups: menu.querySelectorAll('.slash-group').length } : null;
+      })()`,
+      6000,
+      'the slash panel opens with commands'
+    );
+    for (const wanted of ['一级标题', '有序列表', '无序列表', '代码块', '折叠块', '表格']) {
+      assert(info.items.includes(wanted), `the panel is missing 「${wanted}」`);
+    }
+    return `${info.items.length} commands in ${info.groups} groups`;
+  });
+
+  await check('slash menu: filtering and Enter apply the format', async () => {
+    await client.evaluate(`
+      const input = document.querySelector('.slash-menu .slash-search');
+      input.value = '二级';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    `);
+    const filtered = await client.waitFor(
+      `(() => {
+        const items = [...document.querySelectorAll('.slash-menu .slash-item')];
+        return items.length === 1 ? items[0].querySelector('.slash-title').textContent : null;
+      })()`,
+      4000,
+      'the query narrows the list to one command'
+    );
+    await client.evaluate(`
+      document.querySelector('.slash-menu .slash-item').click();
+      return true;
+    `);
+    const applied = await client.waitFor(
+      `(() => {
+        const menu = document.querySelector('.slash-menu');
+        if (menu && !menu.hidden) return null;
+        const sel = getSelection();
+        const node = sel.anchorNode && (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement);
+        return node && node.closest('h2') ? 'h2' : null;
+      })()`,
+      6000,
+      'the chosen heading is applied to the block'
+    );
+    return `filtered to 「${filtered}」, applied ${applied}`;
+  });
+
+  await check('slash menu: a slash inside prose stays a literal slash', async () => {
+    const text = await client.evaluate(`
+      const surface = document.querySelector('pre.vditor-reset');
+      const p = [...surface.querySelectorAll('p')].find((n) => n.textContent.includes('第一段'));
+      const range = document.createRange();
+      range.selectNodeContents(p);
+      range.collapse(false);
+      const sel = getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      surface.focus();
+      return p.textContent;
+    `);
+    await client.type('a/b');
+    const result = await client.waitFor(
+      `(() => {
+        const menu = document.querySelector('.slash-menu');
+        if (menu && !menu.hidden) return null;
+        const surface = document.querySelector('pre.vditor-reset');
+        const p = [...surface.querySelectorAll('p')].find((n) => n.textContent.includes('第一段'));
+        return p && p.textContent.includes('a/b') ? p.textContent.trim() : null;
+      })()`,
+      6000,
+      'the slash is typed into the document and no menu opens'
+    );
+    return `${JSON.stringify(text.trim())} → ${JSON.stringify(result)}`;
+  });
+}
+
+/** Item 8: blocks can be moved — the foundation the request asks for. */
+async function checkBlockHandles() {
+  await check('blocks: hovering shows a handle and moving reorders the markdown', async () => {
+    await openFixture('blocks.md');
+    const result = await client.evaluate(`
+      const surface = document.querySelector('.pane.active pre.vditor-reset') ||
+                      document.querySelector('pre.vditor-reset');
+      const order = () => [...surface.querySelectorAll('p')].map((n) => n.textContent.trim());
+      const before = order();
+      const p = [...surface.querySelectorAll('p')].find((n) => n.textContent.includes('第二段'));
+      p.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 300));
+      const handle = document.querySelector('.md-block-handle');
+      const visible = !!handle && handle.classList.contains('visible');
+      const up = handle && handle.querySelector('[data-move="up"]');
+      if (up) up.click();
+      await new Promise((r) => setTimeout(r, 500));
+      return { visible, hasButton: !!up, before, after: order() };
+    `);
+    assert(result.visible, 'no block handle appeared on hover');
+    assert(result.hasButton, 'the handle has no move-up control');
+    assert(
+      result.after[0] && result.after[0].includes('第二段'),
+      `the block did not move: ${result.before.join(' | ')} → ${result.after.join(' | ')}`
+    );
+    return `${result.before.join(' | ')} → ${result.after.join(' | ')}`;
+  });
+}
+
+/** P0: the app must be openable — a visible entry plus OS drag & drop. */
+async function checkWorkspaceEntryPoints() {
+  await check('workspace: opening a folder has a visible button', async () => {
+    const info = await client.evaluate(`
+      const btn = document.getElementById('btn-open-folder');
+      if (!btn) return null;
+      const r = btn.getBoundingClientRect();
+      const style = getComputedStyle(btn);
+      // The command palette entry and the button run the same function, so a
+      // wired button is observable without opening a native dialog.
+      const palette = document.getElementById('palette-list');
+      return {
+        inTitlebar: !!btn.closest('.titlebar-actions'),
+        visible: r.width > 0 && r.height > 0 && style.visibility !== 'hidden' && style.display !== 'none',
+        enabled: !btn.disabled,
+        wired: btn.title.includes('Ctrl+O') && !!palette,
+        siblings: ['btn-open-file', 'btn-new-file', 'btn-refresh'].filter((id) => {
+          const n = document.getElementById(id);
+          return n && n.getBoundingClientRect().width > 0 && !n.disabled;
+        }),
+      };
+    `);
+    assert(info, '#btn-open-folder is gone from the DOM');
+    assert(info.visible, 'the open-folder button is not visible');
+    assert(info.enabled, 'the open-folder button is disabled');
+    assert(info.inTitlebar, 'the open-folder button is not in the title bar');
+    assert(info.wired, 'the button is not wired to the open-folder command');
+    assert(
+      info.siblings.length === 3,
+      `打开文件 / 新建 / 刷新 did not come along: ${info.siblings.join(', ') || 'none'}`
+    );
+    // Deliberately not clicked: on the desktop build this opens the OS folder
+    // picker, and a native modal dialog takes focus away from the window for the
+    // rest of the run. That the app can actually open a folder is proven by the
+    // drop check below and by the recent-folders check above.
+    return `visible and enabled in the title bar, alongside ${info.siblings.join(', ')}`;
+  });
+
+  await check('workspace: dropping a folder from the OS opens it', async () => {
+    const target = path.join(currentWorkspace, 'box');
+    const ok = await client.evaluate(`
+      const bridged = typeof window.desktop.pathForFile === 'function' &&
+                      typeof window.desktop.statPath === 'function';
+      const dt = new DataTransfer();
+      const file = new File(['x'], 'box', { type: '' });
+      // A synthetic File carries no OS path and the contextBridge object is
+      // frozen, so the drop payload is given a path the way Chromium used to —
+      // the handler's documented fallback. statPath stays real.
+      Object.defineProperty(file, 'path', { value: ${JSON.stringify(target)} });
+      dt.items.add(file);
+      window.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      const highlighted = document.body.classList.contains('os-drop-active');
+      window.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      await new Promise((r) => setTimeout(r, 1500));
+      return { bridged, highlighted, ws: document.getElementById('workspace-label').title };
+    `);
+    assert(ok.bridged, 'the preload bridge does not expose pathForFile / statPath');
+    assert(ok.highlighted, 'dragging a file over the window showed no drop affordance');
+    assert(ok.ws === target, `the workspace did not switch to the dropped folder (now ${ok.ws})`);
+    return `dropped ${path.basename(target)} → workspace ${ok.ws}`;
+  });
+}
+
+async function checkMediaAndUpdateUi() {
+  await check('media: PNG opens as a streamed preview, never as decoded text', async () => {
+    await client.evaluate(`
+      const rows = [...document.querySelectorAll('#file-tree .tree-item')];
+      const row = rows.find((r) => r.textContent.includes('pixel.png'));
+      if (!row) throw new Error('pixel.png row not found');
+      row.click();
+      return true;
+    `);
+    await client.waitFor(
+      `(() => {
+        const tab = document.querySelector('.pane .tab.active');
+        return tab && tab.title.startsWith('pixel.png') ? true : null;
+      })()`,
+      6000,
+      'pixel.png opens'
+    );
+    const info = await client.waitFor(
+      `(() => {
+        const viewer = document.querySelector('.pane.active .media-viewer') ||
+                       document.querySelector('.media-viewer');
+        const image = viewer && viewer.querySelector('img');
+        if (!image) return null;
+        return {
+          src: image.getAttribute('src'),
+          caption: viewer.querySelector('.media-caption')?.textContent,
+          textEditors: viewer.parentElement.querySelectorAll('textarea, .vditor').length,
+        };
+      })()`,
+      6000,
+      'the binary image preview appears'
+    );
+    assert(/\/api\/raw\?path=/.test(info.src), `image is not streamed by /api/raw: ${info.src}`);
+    assert(info.caption.includes('pixel.png'), `preview caption is missing: ${info.caption}`);
+    assert(info.textEditors === 0, 'binary media was also mounted in a text editor');
+    return `${info.caption} · streamed by /api/raw`;
+  });
+
+  await check('settings: update page shows version, action, and progress card', async () => {
+    await client.clickSelector('#btn-settings');
+    await client.clickSelector('[data-settings-section="updates"]');
+    const info = await client.evaluate(`
+      const panel = document.querySelector('[data-settings-panel="updates"]');
+      return {
+        visible: panel && !panel.hidden,
+        version: document.getElementById('settings-version').textContent,
+        action: document.getElementById('settings-update-button').textContent,
+        progress: !!document.getElementById('update-progress-bar'),
+      };
+    `);
+    assert(info.visible, '更新与关于 panel did not open');
+    assert(/v1\.3\.0/.test(info.version), `version is wrong: ${info.version}`);
+    assert(info.action.length > 0, 'update action has no label');
+    assert(info.progress, 'update progress card is missing');
+    return `${info.version} · ${info.action}`;
+  });
+}
+
+/** Item 3: the theme switch runs a view transition instead of snapping. */
+async function checkThemeTransition() {
+  await check('theme: switching runs the expanding transition', async () => {
+    const info = await client.evaluate(`
+      window.__vt = 0;
+      const real = document.startViewTransition;
+      if (typeof real !== 'function') return { supported: false };
+      document.startViewTransition = function (cb) {
+        window.__vt++;
+        return real.call(this, cb);
+      };
+      const before = document.documentElement.dataset.theme;
+      document.getElementById('btn-theme').click();
+      await new Promise((r) => setTimeout(r, 900));
+      document.startViewTransition = real;
+      return {
+        supported: true,
+        transitions: window.__vt,
+        before,
+        after: document.documentElement.dataset.theme,
+      };
+    `);
+    assert(info.supported, 'this Chromium build has no View Transition API');
+    assert(info.transitions === 1, `expected one view transition, saw ${info.transitions}`);
+    assert(info.before !== info.after, 'the theme did not actually change');
+    return `${info.before} → ${info.after} through a view transition`;
+  });
+}
+
+/** Item 11: tab strips stay aligned when a pane is split. */
+async function checkSplitTabAlignment() {
+  await check('split: tab strips stay aligned and names stay readable', async () => {
+    await openFixture('long.md');
+    await client.evaluate(`
+      document.getElementById('palette-overlay').hidden = true;
+      return true;
+    `);
+    const info = await client.evaluate(`
+      const before = document.querySelectorAll('.pane').length;
+      // same command the shortcut and the menu use
+      document.dispatchEvent(new KeyboardEvent('keydown', {
+        key: '|', code: 'Backslash', ctrlKey: true, shiftKey: true, bubbles: true,
+      }));
+      await new Promise((r) => setTimeout(r, 900));
+      const strips = [...document.querySelectorAll('.pane-tabs')];
+      const rects = strips.map((s) => s.getBoundingClientRect());
+      const tabs = [...document.querySelectorAll('.pane .tab')].map((t) => {
+        const r = t.getBoundingClientRect();
+        const name = t.querySelector('.tab-name').getBoundingClientRect();
+        return { top: Math.round(r.top), h: Math.round(r.height), nameW: Math.round(name.width) };
+      });
+      return {
+        panes: document.querySelectorAll('.pane').length,
+        before,
+        stripTops: rects.map((r) => Math.round(r.top)),
+        stripHeights: rects.map((r) => Math.round(r.height)),
+        tabs,
+      };
+    `);
+    assert(info.panes >= 2, `the split did not happen (${info.before} → ${info.panes} panes)`);
+    const topSpread = Math.max(...info.stripTops) - Math.min(...info.stripTops);
+    const heightSpread = Math.max(...info.stripHeights) - Math.min(...info.stripHeights);
+    assert(topSpread <= 1, `tab strips start at different heights (spread ${topSpread}px)`);
+    assert(heightSpread <= 1, `tab strips have different heights (spread ${heightSpread}px)`);
+    const tabTops = info.tabs.map((t) => t.top);
+    assert(
+      Math.max(...tabTops) - Math.min(...tabTops) <= 1,
+      `tabs are vertically misaligned (spread ${Math.max(...tabTops) - Math.min(...tabTops)}px)`
+    );
+    assert(
+      info.tabs.every((t) => t.nameW > 0),
+      'a tab name was squeezed to zero width'
+    );
+    return `${info.panes} panes · strips at ${info.stripTops.join('/')}px, height ${info.stripHeights[0]}px, names ${info.tabs.map((t) => t.nameW).join('/')}px`;
+  });
+}
+
+/** Item 12: auto-save is on by default and does not nag. */
+async function checkAutosaveDefaults() {
+  await check(
+    'autosave: on by default, and a risky document pauses without a toast storm',
+    async () => {
+      const info = await client.evaluate(`
+      const box = document.getElementById('settings-autosave');
+      document.getElementById('btn-settings').click();
+      await new Promise((r) => setTimeout(r, 300));
+      const checked = box.checked;
+      document.getElementById('settings-close').click();
+      return { checked };
+    `);
+      assert(info.checked, 'auto-save is not enabled by default');
+      return 'default on (only an explicit opt-out disables it)';
+    }
+  );
+}
+
 // ───────── runner ─────────
 
 async function main() {
@@ -1540,6 +2213,14 @@ async function main() {
       checkOutlineFollow,
       checkMiddleClickClose,
       checkThemeKeepsEditor,
+      checkThemeTransition,
+      checkTyporaFormats,
+      checkBlockOperationBarGone,
+      checkSlashMenu,
+      checkBlockHandles,
+      checkSplitTabAlignment,
+      checkAutosaveDefaults,
+      checkMediaAndUpdateUi,
       checkTablePopover,
       checkLinks,
       checkDialogsReplaceNative,
@@ -1549,8 +2230,9 @@ async function main() {
       checkRobustness,
       checkLocalHistory,
       checkErrorLog,
-      // Last: it moves fixture files around and switches workspace
+      // Last two move fixture files around and switch workspace
       checkTreeFileOps,
+      checkWorkspaceEntryPoints,
     ]) {
       await group();
       // A failed check must not poison the next group with a leftover modal

@@ -37,21 +37,24 @@ function request(pathname, options = {}) {
       headers['Content-Type'] = 'application/json';
       headers['Content-Length'] = String(payload.length);
     }
-    const req = http.request({ host: '127.0.0.1', port, path: pathname, method, headers }, (res) => {
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => {
-        const buffer = Buffer.concat(chunks);
-        const text = buffer.toString('utf8');
-        let json = null;
-        try {
-          json = JSON.parse(text);
-        } catch {
-          /* not JSON (static assets, images) */
-        }
-        resolve({ status: res.statusCode, headers: res.headers, buffer, text, json });
-      });
-    });
+    const req = http.request(
+      { host: '127.0.0.1', port, path: pathname, method, headers },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const buffer = Buffer.concat(chunks);
+          const text = buffer.toString('utf8');
+          let json = null;
+          try {
+            json = JSON.parse(text);
+          } catch {
+            /* not JSON (static assets, images) */
+          }
+          resolve({ status: res.statusCode, headers: res.headers, buffer, text, json });
+        });
+      }
+    );
     req.on('error', reject);
     if (payload) req.write(payload);
     req.end();
@@ -166,7 +169,11 @@ test('every response carries the CSP header', async () => {
 // ───────── path containment ─────────
 
 test('paths outside the workspace are rejected', async () => {
-  for (const p of ['../mdedit-outside.md', '..\\mdedit-outside.md', path.join(os.tmpdir(), 'mdedit-outside.md')]) {
+  for (const p of [
+    '../mdedit-outside.md',
+    '..\\mdedit-outside.md',
+    path.join(os.tmpdir(), 'mdedit-outside.md'),
+  ]) {
     const res = await request(`/api/file?path=${q(p)}`, { token });
     assert.equal(res.status, 403, p);
     assert.equal(res.json.error, 'Path outside workspace');
@@ -268,15 +275,26 @@ test('/api/raw streams the file bytes unchanged', async () => {
   assert.deepEqual(res.buffer, PNG);
 });
 
+test('/api/file/meta reports binary metadata without decoding the file', async () => {
+  const res = await request(`/api/file/meta?path=${q('assets/pic.png')}`, { token });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.path, 'assets/pic.png');
+  assert.equal(res.json.name, 'pic.png');
+  assert.equal(res.json.size, PNG.length);
+  assert.equal(typeof res.json.mtime, 'number');
+  assert.equal(Object.hasOwn(res.json, 'content'), false);
+});
+
 test('/api/raw on a directory → 400', async () => {
   const res = await request(`/api/raw?path=${q('assets')}`, { token });
   assert.equal(res.status, 400);
 });
 
-const exists = (p) => fsp.access(p).then(
-  () => true,
-  () => false
-);
+const exists = (p) =>
+  fsp.access(p).then(
+    () => true,
+    () => false
+  );
 
 // ───────── encoding detection ─────────
 /*
@@ -401,7 +419,11 @@ test('/api/move refuses to overwrite an existing name', async () => {
 test('/api/move refuses to put a folder inside itself', async () => {
   await fsp.mkdir(path.join(workspace, 'outer', 'inner'), { recursive: true });
   for (const toDir of ['outer', 'outer/inner']) {
-    const res = await request('/api/move', { method: 'POST', token, body: { path: 'outer', toDir } });
+    const res = await request('/api/move', {
+      method: 'POST',
+      token,
+      body: { path: 'outer', toDir },
+    });
     assert.equal(res.status, 400, `${toDir} → ${res.text}`);
     assert.equal(await exists(path.join(workspace, 'outer', 'inner')), true);
   }

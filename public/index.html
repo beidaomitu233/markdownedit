@@ -51,6 +51,7 @@
         <div class="side-head">
           <span class="side-label">文件</span>
           <div class="side-head-actions">
+            <button type="button" class="ghost-btn sm" id="btn-open-file" title="打开单个文件 (Ctrl+Shift+N)">📄</button>
             <button type="button" class="ghost-btn sm" id="btn-open-folder" title="打开文件夹 (Ctrl+O)">📂</button>
             <button type="button" class="ghost-btn sm" id="btn-new-file" title="新建 (Ctrl+N)" disabled>＋</button>
             <button type="button" class="ghost-btn sm" id="btn-new-folder" title="新建文件夹" disabled hidden></button>
@@ -84,8 +85,12 @@
         <div class="editor-main" id="editor-main">
           <div class="tabs" id="tabs" hidden></div>
           <div class="welcome" id="welcome">
-            <p class="welcome-quiet">打开文件夹开始写作</p>
-            <p class="welcome-keys"><kbd>Ctrl</kbd>+<kbd>O</kbd> 打开 · <kbd>Ctrl</kbd>+<kbd>B</kbd> 文件 · <kbd>Ctrl</kbd>+<kbd>S</kbd> 保存</p>
+            <p class="welcome-quiet">打开一个文件，或拖入文件 / 文件夹开始</p>
+            <div class="welcome-actions">
+              <button type="button" class="primary-btn" id="btn-welcome-file">打开文件</button>
+              <button type="button" class="secondary-btn" id="btn-welcome-folder">打开文件夹</button>
+            </div>
+            <p class="welcome-keys"><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> 文件 · <kbd>Ctrl</kbd>+<kbd>O</kbd> 文件夹 · <kbd>Ctrl</kbd>+<kbd>S</kbd> 保存</p>
             <!-- Recently opened workspaces; hidden until there is at least one -->
             <div class="recent-wrap" id="recent-wrap" hidden>
               <div class="recent-title">最近打开</div>
@@ -223,108 +228,102 @@
     </div>
   </div>
 
-  <!--
-    Settings. Used to be a 180px popover with one control (content width) and
-    three checkboxes bolted on underneath; typography and image placement had no
-    UI at all. Grouped by what the reader is changing, and every control writes
-    through to prefs.json immediately — there is no OK button to forget.
-  -->
   <div class="overlay" id="settings-modal" hidden>
     <div class="overlay-card settings-card">
-      <div class="modal-head">
-        <span>设置</span>
+      <div class="modal-head settings-head">
+        <div>
+          <strong>设置</strong>
+          <span class="settings-subtitle">更改会自动保存</span>
+        </div>
         <button type="button" class="ghost-btn" id="settings-close" title="关闭 (Esc)">✕</button>
       </div>
-      <div class="settings-body">
-        <div class="settings-group-title">外观</div>
+      <div class="settings-layout">
+        <nav class="settings-nav" aria-label="设置分类">
+          <button type="button" class="settings-nav-item active" data-settings-section="general">通用</button>
+          <button type="button" class="settings-nav-item" data-settings-section="appearance">外观</button>
+          <button type="button" class="settings-nav-item" data-settings-section="editor">编辑器</button>
+          <button type="button" class="settings-nav-item" data-settings-section="updates">更新与关于</button>
+        </nav>
 
-        <div class="settings-row">
-          <label for="set-theme">主题</label>
-          <select id="set-theme">
-            <option value="dark">深色</option>
-            <option value="light">浅色</option>
-          </select>
-        </div>
-        <div class="settings-row">
-          <label for="set-font">正文字体</label>
-          <select id="set-font">
-            <option value="default">默认（无衬线）</option>
-            <option value="serif">衬线（宋体 / Georgia）</option>
-            <option value="sans">系统无衬线</option>
-            <option value="mono">等宽</option>
-          </select>
-        </div>
-        <div class="settings-row">
-          <label for="set-font-size">字号</label>
-          <select id="set-font-size">
-            <option value="15">15 px</option>
-            <option value="16">16 px</option>
-            <option value="17">17 px（默认）</option>
-            <option value="18">18 px</option>
-            <option value="19">19 px</option>
-            <option value="21">21 px</option>
-          </select>
-        </div>
-        <div class="settings-row">
-          <label for="set-line-height">行高</label>
-          <select id="set-line-height">
-            <option value="1.5">1.5（紧凑）</option>
-            <option value="1.8">1.8（默认）</option>
-            <option value="2">2.0（宽松）</option>
-            <option value="2.2">2.2</option>
-          </select>
-        </div>
-        <div class="settings-row">
-          <span class="settings-row-label">内容宽度</span>
-          <div class="settings-width-group" role="radiogroup" aria-label="内容宽度">
-            <button type="button" class="settings-width-btn" data-width="60">60%</button>
-            <button type="button" class="settings-width-btn" data-width="65">65%</button>
-            <button type="button" class="settings-width-btn" data-width="70">70%</button>
-          </div>
-        </div>
+        <div class="settings-body">
+          <section class="settings-section active" data-settings-panel="general">
+            <h2>通用</h2>
+            <p class="settings-section-lead">控制文件保存和下次启动时的行为。</p>
+            <div class="settings-list">
+              <label class="settings-item settings-toggle">
+                <span><strong>自动保存</strong><small>停止输入后自动写入当前文件</small></span>
+                <input type="checkbox" id="settings-autosave" />
+              </label>
+              <label class="settings-item">
+                <span><strong>自动保存间隔</strong><small>大文件建议使用更长间隔</small></span>
+                <select id="set-autosave-delay">
+                  <option value="1500">1.5 秒（默认）</option>
+                  <option value="3000">3 秒</option>
+                  <option value="5000">5 秒</option>
+                  <option value="10000">10 秒</option>
+                </select>
+              </label>
+              <label class="settings-item settings-toggle">
+                <span><strong>恢复上次会话</strong><small>重新打开标签页、分栏和滚动位置</small></span>
+                <input type="checkbox" id="settings-session" />
+              </label>
+            </div>
+          </section>
 
-        <div class="settings-group-title">保存</div>
+          <section class="settings-section" data-settings-panel="appearance" hidden>
+            <h2>外观</h2>
+            <p class="settings-section-lead">使用系统化的默认控件，保持界面清晰一致。</p>
+            <div class="settings-list">
+              <label class="settings-item"><span><strong>主题</strong></span><select id="set-theme"><option value="dark">深色</option><option value="light">浅色</option></select></label>
+              <label class="settings-item"><span><strong>正文字体</strong></span><select id="set-font"><option value="default">默认（无衬线）</option><option value="serif">衬线（宋体 / Georgia）</option><option value="sans">系统无衬线</option><option value="mono">等宽</option></select></label>
+              <label class="settings-item"><span><strong>字号</strong></span><select id="set-font-size"><option value="15">15 px</option><option value="16">16 px</option><option value="17">17 px（默认）</option><option value="18">18 px</option><option value="19">19 px</option><option value="21">21 px</option></select></label>
+              <label class="settings-item"><span><strong>行高</strong></span><select id="set-line-height"><option value="1.5">1.5（紧凑）</option><option value="1.8">1.8（默认）</option><option value="2">2.0（宽松）</option><option value="2.2">2.2</option></select></label>
+              <div class="settings-item"><span><strong>内容宽度</strong><small>正文区域占编辑器的比例</small></span><div class="settings-width-group" role="radiogroup" aria-label="内容宽度"><button type="button" class="settings-width-btn" data-width="60">60%</button><button type="button" class="settings-width-btn" data-width="65">65%</button><button type="button" class="settings-width-btn" data-width="70">70%</button></div></div>
+            </div>
+          </section>
 
-        <label class="quiet-check settings-check">
-          <input type="checkbox" id="settings-autosave" /> 修改后自动写入文件
-        </label>
-        <div class="settings-row">
-          <label for="set-autosave-delay">自动保存间隔</label>
-          <select id="set-autosave-delay">
-            <option value="1500">1.5 秒（默认）</option>
-            <option value="3000">3 秒</option>
-            <option value="5000">5 秒</option>
-            <option value="10000">10 秒</option>
-          </select>
+          <section class="settings-section" data-settings-panel="editor" hidden>
+            <h2>编辑器</h2>
+            <p class="settings-section-lead">保存保护与粘贴图片位置。</p>
+            <div class="settings-list">
+              <label class="settings-item settings-toggle">
+                <span><strong>保存保护</strong><small>保存前检查 Markdown 重新打开后是否会变化</small></span>
+                <input type="checkbox" id="settings-save-guard" />
+              </label>
+              <label class="settings-item">
+                <span><strong>粘贴图片位置</strong><small id="set-image-dir-hint"></small></span>
+                <select id="set-image-dir"><option value="sibling">文档同级 assets/</option><option value="perDoc">assets/&lt;文档名&gt;/</option><option value="root">工作区根 assets/</option></select>
+              </label>
+              <div class="settings-info">超过 5 万字符的 Markdown 会自动使用纯文本模式，避免富文本解析导致界面卡死；可从命令面板手动强制切回。</div>
+            </div>
+          </section>
+
+          <section class="settings-section" data-settings-panel="updates" hidden>
+            <h2>更新与关于</h2>
+            <p class="settings-section-lead">通过 GitHub Releases 获取经过验证的正式版本。</p>
+            <div class="settings-list">
+              <div class="settings-item version-item">
+                <span><strong>Markdown 本地编辑器</strong><small id="settings-version">正在读取版本…</small></span>
+                <button type="button" class="secondary-btn" id="settings-update-button">检查更新</button>
+              </div>
+              <div class="settings-update-status" id="settings-update-status">当前已是最新版本</div>
+              <div class="settings-info">更新包来自本项目 GitHub Release。下载完成后由你确认重启安装，不会在编辑时突然退出。</div>
+            </div>
+          </section>
         </div>
-        <label class="quiet-check settings-check">
-          <input type="checkbox" id="settings-save-guard" /> 保存会丢内容时先提示
-        </label>
-        <div class="settings-hint">
-          关掉它，保存就不再检查"重新打开后内容是否会变"。表格里未转义的
-          <code>|</code> 这类问题会静默写入磁盘。
-        </div>
-
-        <div class="settings-group-title">会话</div>
-
-        <label class="quiet-check settings-check">
-          <input type="checkbox" id="settings-session" /> 重启后恢复标签页与分栏
-        </label>
-
-        <div class="settings-group-title">粘贴的图片放在哪里</div>
-
-        <div class="settings-row">
-          <label for="set-image-dir">保存位置</label>
-          <select id="set-image-dir">
-            <option value="sibling">文档同级 assets/（默认）</option>
-            <option value="perDoc">文档同级 assets/&lt;文档名&gt;/</option>
-            <option value="root">工作区根目录 assets/</option>
-          </select>
-        </div>
-        <div class="settings-hint" id="set-image-dir-hint"></div>
       </div>
     </div>
   </div>
+
+  <aside class="update-card" id="update-card" hidden aria-live="polite">
+    <div class="update-card-head"><strong id="update-card-title">应用更新</strong><span id="update-card-percent"></span></div>
+    <div class="update-card-text" id="update-card-text">正在检查更新…</div>
+    <div class="update-progress" id="update-progress"><span id="update-progress-bar"></span></div>
+    <div class="update-card-actions">
+      <button type="button" class="ghost-btn" id="update-card-dismiss">稍后</button>
+      <button type="button" class="primary-btn" id="update-card-action" hidden>下载更新</button>
+    </div>
+  </aside>
 
   <!--
     Generic confirmation. Replaces window.confirm(), which in a frameless window

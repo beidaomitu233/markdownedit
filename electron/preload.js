@@ -1,10 +1,31 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('desktop', {
   isElectron: true,
   pickFolder: () => ipcRenderer.invoke('desktop:pickFolder'),
+  pickFile: () => ipcRenderer.invoke('desktop:pickFile'),
   getAppInfo: () => ipcRenderer.invoke('desktop:getAppInfo'),
+  getUpdateState: () => ipcRenderer.invoke('desktop:updateGetState'),
+  checkForUpdates: () => ipcRenderer.invoke('desktop:updateCheck'),
+  downloadUpdate: () => ipcRenderer.invoke('desktop:updateDownload'),
+  installUpdate: () => ipcRenderer.invoke('desktop:updateInstall'),
+  onUpdateStatus: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const handler = (_event, status) => callback(status);
+    ipcRenderer.on('desktop:update-status', handler);
+    return () => ipcRenderer.removeListener('desktop:update-status', handler);
+  },
   trashItem: (absPath) => ipcRenderer.invoke('desktop:trash', absPath),
+  // Drag & drop from the OS. File.path was removed in Electron 32, so the
+  // absolute path has to come from webUtils in the preload context.
+  pathForFile: (file) => {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch {
+      return '';
+    }
+  },
+  statPath: (absPath) => ipcRenderer.invoke('desktop:statPath', absPath),
   showItemInFolder: (absPath) => ipcRenderer.invoke('desktop:showItemInFolder', absPath),
   // A file named on the command line (double-clicked .md) waits in the main
   // process until the renderer is far enough through init() to open it.

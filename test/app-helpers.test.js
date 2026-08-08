@@ -5,12 +5,25 @@ const assert = require('node:assert/strict');
 
 const { loadFunctions } = require('./helpers/extract-function.js');
 
-const { isMarkdownPath, escapeHtml, encPath, fuzzyScore } = loadFunctions([
+const { isMarkdownPath, mediaKindForPath, escapeHtml, encPath, fuzzyScore } = loadFunctions([
   'isMarkdownPath',
+  'mediaKindForPath',
   'escapeHtml',
   'encPath',
   'fuzzyScore',
 ]);
+
+test('mediaKindForPath: images, video, and audio are previewed without text decoding', () => {
+  for (const p of ['a.png', 'photo.JPG', 'cover.webp', 'legacy.webg', 'icon.svg']) {
+    assert.equal(mediaKindForPath(p), 'image', p);
+  }
+  for (const p of ['clip.mp4', 'capture.WEBM', 'legacy.avi']) {
+    assert.equal(mediaKindForPath(p), 'video', p);
+  }
+  assert.equal(mediaKindForPath('voice.mp3'), 'audio');
+  assert.equal(mediaKindForPath('readme.md'), null);
+  assert.equal(mediaKindForPath('archive.zip'), null);
+});
 
 test('isMarkdownPath: only .md / .markdown / .mdx, case-insensitive', () => {
   for (const p of ['a.md', 'a.MD', 'dir/我的笔记.markdown', 'x.mdx']) {
@@ -29,7 +42,7 @@ test('escapeHtml: escapes & < > " and escapes & first', () => {
   assert.equal(escapeHtml(123), '123');
 });
 
-test("escapeHtml: single quotes are left as-is (safe only in double-quoted attributes)", () => {
+test('escapeHtml: single quotes are left as-is (safe only in double-quoted attributes)', () => {
   assert.equal(escapeHtml("it's"), "it's");
 });
 

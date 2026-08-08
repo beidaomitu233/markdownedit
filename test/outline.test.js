@@ -76,10 +76,9 @@ test('parseHeadings: --- below the first line is a rule, not front matter', () =
   assert.deepEqual(parseHeadings(md), [{ level: 1, text: '标题', line: 1 }]);
 });
 
-test('parseHeadings: unterminated front matter swallows the document', () => {
-  // Documents current behaviour: a stray leading `---` with no closer means the
-  // whole file is treated as front matter, so the outline comes back empty.
-  assert.deepEqual(parseHeadings('---\n# 标题'), []);
+test('parseHeadings: unterminated front matter falls back to Markdown', () => {
+  // A stray leading `---` must not hide every heading that follows it.
+  assert.deepEqual(parseHeadings('---\n# 标题'), [{ level: 1, text: '标题', line: 2 }]);
 });
 
 test('parseHeadings: CRLF input and empty/invalid input', () => {
@@ -96,9 +95,8 @@ test('parseHeadings: a heading whose text is empty after stripping is dropped', 
   assert.deepEqual(parseHeadings('# ``'), []);
 });
 
-test('parseHeadings: indented headings are not recognised (known limitation)', () => {
-  // The regex anchors `#` at column 0, so a heading indented by up to 3 spaces
-  // (still a heading per CommonMark) is missed. Pinned so a future fix is a
-  // deliberate change to this expectation, not an accident.
-  assert.deepEqual(parseHeadings('  # 缩进标题'), []);
+test('parseHeadings: CommonMark headings may be indented by up to 3 spaces', () => {
+  assert.deepEqual(parseHeadings('  # 缩进标题'), [
+    { level: 1, text: '缩进标题', line: 1 },
+  ]);
 });

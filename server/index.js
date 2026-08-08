@@ -92,14 +92,7 @@ let workspaceRoot = null;
 /** @type {import('chokidar').FSWatcher|null} */
 let watcher = null;
 
-const IGNORED = [
-  /(^|[\\/])\../,
-  /node_modules/,
-  /\.git/,
-  /dist/,
-  /build/,
-  /\.DS_Store/,
-];
+const IGNORED = [/(^|[\\/])\../, /node_modules/, /\.git/, /dist/, /build/, /\.DS_Store/];
 
 const TEXT_EXTS = new Set([
   '.md',
@@ -667,6 +660,29 @@ app.get('/api/file', async (req, res) => {
   }
 });
 
+/**
+ * Lightweight metadata for binary previews. Reading an image or video through
+ * /api/file would decode the complete binary as text and then JSON-encode it,
+ * which is both wasteful and capable of freezing the renderer for large media.
+ */
+app.get('/api/file/meta', async (req, res) => {
+  try {
+    const rel = req.query.path;
+    if (!rel) return res.status(400).json({ error: 'path required' });
+    const abs = resolveSafe(String(rel));
+    const stat = await fsp.stat(abs);
+    if (!stat.isFile()) return res.status(400).json({ error: 'Not a file' });
+    res.json({
+      path: toRel(abs),
+      name: path.basename(abs),
+      size: stat.size,
+      mtime: stat.mtimeMs,
+    });
+  } catch (e) {
+    res.status(e.status || 500).json({ error: e.message });
+  }
+});
+
 app.put('/api/file', async (req, res) => {
   try {
     const { path: rel, content, baseMtime, bom } = req.body || {};
@@ -767,7 +783,12 @@ app.post('/api/move', async (req, res) => {
     }
     const dest = path.join(destDir, path.basename(abs));
     resolveSafe(dest);
-    if (await fsp.access(dest).then(() => true, () => false)) {
+    if (
+      await fsp.access(dest).then(
+        () => true,
+        () => false
+      )
+    ) {
       return res.status(409).json({ error: '目标文件夹里已经有同名文件' });
     }
     await fsp.rename(abs, dest);
