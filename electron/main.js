@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, shell, Menu, ipcMain } = require('electron');
+const { app, BrowserWindow, dialog, shell, Menu, ipcMain, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const fsp = require('fs/promises');
@@ -14,6 +14,142 @@ let serverInfo = null;
 let isQuitting = false;
 
 const isDev = !app.isPackaged;
+
+const UPDATE_REPOSITORY = process.env.MARKDOWNEDIT_UPDATE_REPO || 'beidaomitu233/markdownedit';
+let updateAsset = null;
+let downloadedUpdatePath = null;
+let updateState = {
+  status: app.isPackaged ? 'idle' : 'disabled',
+  currentVersion: app.getVersion(),
+  availableVersion: null,
+  percent: 0,
+  message: app.isPackaged ? '可以检查 GitHub Releases 更新' : '开发模式不执行在线更新',
+  userInitiated: false,
+};
+
+function publishUpdateState(patch = {}) {
+  updateState = { ...updateState, ...patch };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('desktop:update-status', updateState);
+  }
+  return updateState;
+}
+
+function versionParts(value) {
+  return String(value || '')
+    .replace(/^v/i, '')
+    .split(/[.-]/)
+    .slice(0, 3)
+    .map((part) => Number.parseInt(part, 10) || 0);
+}
+
+function isNewerVersion(candidate, current) {
+  const a = versionParts(candidate);
+  const b = versionParts(current);
+  for (let i = 0; i < 3; i++) {
+    if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+  }
+  return false;
+}
+
+async function checkForUpdates(userInitiated = false) {
+  if (!app.isPackaged) {
+    return publishUpdateState({
+      status: 'disabled',
+      userInitiated,
+      message: '开发模式不执行在线更新；请在打包版本中验证',
+    });
+  }
+  publishUpdateState({
+    status: 'checking',
+    percent: 0,
+    userInitiated,
+    message: '正在连接 GitHub 检查更新…',
+  });
+  try {
+    const response = await net.fetch(
+      `https://api.github.com/repos/${UPDATE_REPOSITORY}/releases/latest`,
+      {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': `MarkdownEdit/${app.getVersion()}`,
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+      }
+    );
+    if (!response.ok) throw new Error(`GitHub API ${response.status}`);
+    const release = await response.json();
+    const version = String(release.tag_name || release.name || '').replace(/^v/i, '');
+    const assets = Array.isArray(release.assets) ? release.assets : [];
+    updateAsset =
+      assets.find(
+        (asset) => /\.exe$/i.test(asset.name) && !/portable|blockmap/i.test(asset.name)
+      ) ||
+      assets.find((asset) => /\.exe$/i.test(asset.name)) ||
+      null;
+    if (!version || !isNewerVersion(version, app.getVersion())) {
+      updateAsset = null;
+      return publishUpdateState({
+        status: 'current',
+        availableVersion: null,
+        percent: 100,
+        message: `v${app.getVersion()} 已是最新版本`,
+      });
+    }
+    if (!updateAsset?.browser_download_url) throw new Error('最新 Release 没有 Windows 安装包');
+    return publishUpdateState({
+      status: 'available',
+      availableVersion: version,
+      percent: 0,
+      message: `发现新版本 v${version}`,
+    });
+  } catch (error) {
+    logger.log.error('GitHub update check failed', error);
+    return publishUpdateState({
+      status: 'error',
+      percent: 0,
+      message: `更新失败：${String(error?.message || error).slice(0, 240)}`,
+    });
+  }
+}
+
+async function downloadUpdate() {
+  if (!updateAsset?.browser_download_url || updateState.status !== 'available') return updateState;
+  publishUpdateState({ status: 'downloading', percent: 0, message: '正在准备下载更新…' });
+  const response = await net.fetch(updateAsset.browser_download_url, {
+    headers: { 'User-Agent': `MarkdownEdit/${app.getVersion()}` },
+  });
+  if (!response.ok || !response.body) throw new Error(`下载服务器返回 ${response.status}`);
+  const total = Number(response.headers.get('content-length')) || Number(updateAsset.size) || 0;
+  const safeName = path.basename(updateAsset.name).replace(/[^\w\-.\u4e00-\u9fff]/g, '_');
+  const target = path.join(app.getPath('temp'), safeName);
+  const output = await fsp.open(target, 'w');
+  const reader = response.body.getReader();
+  let received = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = Buffer.from(value);
+      await output.write(chunk);
+      received += chunk.length;
+      const percent = total ? (received / total) * 100 : 0;
+      publishUpdateState({
+        status: 'downloading',
+        percent,
+        message: `正在下载 v${updateState.availableVersion} · ${Math.round(received / 1024 / 1024)}${total ? ` / ${Math.round(total / 1024 / 1024)}` : ''} MB`,
+      });
+    }
+  } finally {
+    await output.close();
+  }
+  downloadedUpdatePath = target;
+  return publishUpdateState({
+    status: 'ready',
+    percent: 100,
+    message: `v${updateState.availableVersion} 已下载，重启后完成安装`,
+  });
+}
 
 function createMenu() {
   const template = [
@@ -242,7 +378,8 @@ async function readWindowState() {
           b.y < w.y + w.height - 20
         );
       });
-      if (!visible) return { bounds: { width: b.width, height: b.height }, maximized: !!state.maximized };
+      if (!visible)
+        return { bounds: { width: b.width, height: b.height }, maximized: !!state.maximized };
     }
     return { bounds: b, maximized: !!state.maximized };
   } catch {
@@ -358,12 +495,53 @@ async function createWindow() {
 ipcMain.handle('desktop:isElectron', () => true);
 
 ipcMain.handle('desktop:pickFolder', async () => pickFolder());
+ipcMain.handle('desktop:pickFile', async () => pickMarkdownFile());
+
+/**
+ * Classify a dropped path so the renderer knows whether to open a workspace or
+ * a single document. Read-only and reports nothing but the kind.
+ */
+ipcMain.handle('desktop:statPath', async (_event, absPath) => {
+  if (typeof absPath !== 'string' || !path.isAbsolute(absPath)) return null;
+  try {
+    const stat = await fsp.stat(absPath);
+    return stat.isDirectory() ? 'dir' : stat.isFile() ? 'file' : null;
+  } catch {
+    return null;
+  }
+});
 
 ipcMain.handle('desktop:getAppInfo', () => ({
   version: app.getVersion(),
   name: app.getName(),
   isPackaged: app.isPackaged,
 }));
+
+ipcMain.handle('desktop:updateGetState', () => updateState);
+ipcMain.handle('desktop:updateCheck', async () => checkForUpdates(true));
+ipcMain.handle('desktop:updateDownload', async () => {
+  try {
+    return await downloadUpdate();
+  } catch (error) {
+    logger.log.error('GitHub update download failed', error);
+    return publishUpdateState({
+      status: 'error',
+      percent: 0,
+      message: `下载失败：${String(error?.message || error).slice(0, 240)}`,
+    });
+  }
+});
+ipcMain.handle('desktop:updateInstall', async () => {
+  if (updateState.status !== 'ready' || !downloadedUpdatePath) return false;
+  const openError = await shell.openPath(downloadedUpdatePath);
+  if (openError) throw new Error(openError);
+  // The renderer saves all dirty documents and asks the user before invoking
+  // this. Skip the regular close handshake so the installer can replace files.
+  await Promise.race([stopServer().catch(() => {}), new Promise((r) => setTimeout(r, 500))]);
+  isQuitting = true;
+  app.quit();
+  return true;
+});
 
 function forceQuitApp() {
   if (isQuitting) return;
@@ -680,7 +858,11 @@ ipcMain.handle('desktop:saveAs', async (_event, opts) => {
     filters: Array.isArray(filters) && filters.length ? filters : undefined,
   });
   if (res.canceled || !res.filePath) return null;
-  await fsp.writeFile(res.filePath, base64 ? Buffer.from(content, 'base64') : String(content ?? ''), base64 ? undefined : 'utf8');
+  await fsp.writeFile(
+    res.filePath,
+    base64 ? Buffer.from(content, 'base64') : String(content ?? ''),
+    base64 ? undefined : 'utf8'
+  );
   return res.filePath;
 });
 
@@ -698,10 +880,7 @@ ipcMain.handle('desktop:exportPdf', async (_event, opts) => {
   });
   if (res.canceled || !res.filePath) return null;
 
-  const tmpFile = path.join(
-    app.getPath('temp'),
-    `md-export-${process.pid}-${Date.now()}.html`
-  );
+  const tmpFile = path.join(app.getPath('temp'), `md-export-${process.pid}-${Date.now()}.html`);
   await fsp.writeFile(tmpFile, String(html ?? ''), 'utf8');
 
   const win = new BrowserWindow({
@@ -769,8 +948,9 @@ ipcMain.handle('window:close', () => {
   return true;
 });
 
-ipcMain.handle('window:isMaximized', () =>
-  !!(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMaximized())
+ipcMain.handle(
+  'window:isMaximized',
+  () => !!(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMaximized())
 );
 
 /*
@@ -884,6 +1064,11 @@ if (!gotLock) {
       return;
     }
     // pendingOpenFile stays put; the renderer pulls it in init()
+    if (app.isPackaged) {
+      // A quiet startup check. The renderer only shows a card when an update is
+      // found (or when the user explicitly requested a check).
+      setTimeout(() => checkForUpdates(false).catch(() => {}), 12000);
+    }
 
     app.on('activate', async () => {
       if (BrowserWindow.getAllWindows().length === 0) {

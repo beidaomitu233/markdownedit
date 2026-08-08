@@ -61,3 +61,20 @@ test('no inline <script> or inline event handlers in index.html (CSP)', () => {
   assert.equal(/<script(?![^>]*\ssrc=)[^>]*>/i.test(html), false, 'inline <script> found');
   assert.equal(/\son[a-z]+\s*=\s*["']/i.test(html), false, 'inline event handler found');
 });
+
+test('release version, GitHub provider, and update UI stay wired together', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  const lock = JSON.parse(fs.readFileSync(path.join(ROOT, 'package-lock.json'), 'utf8'));
+  assert.equal(pkg.version, lock.version);
+  assert.equal(pkg.version, lock.packages[''].version);
+  assert.equal(pkg.build.publish[0].provider, 'github');
+  assert.match(pkg.repository.url, /^https:\/\/github\.com\//);
+
+  const main = fs.readFileSync(path.join(ROOT, 'electron', 'main.js'), 'utf8');
+  const preload = fs.readFileSync(path.join(ROOT, 'electron', 'preload.js'), 'utf8');
+  const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
+  assert.match(main, /api\.github\.com\/repos\/\$\{UPDATE_REPOSITORY\}\/releases\/latest/);
+  assert.match(preload, /desktop:update-status/);
+  assert.match(html, /id="settings-version"/);
+  assert.match(html, /id="update-progress-bar"/);
+});
