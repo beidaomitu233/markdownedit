@@ -176,9 +176,10 @@ function resolveSafe(relOrAbs) {
     err.status = 400;
     throw err;
   }
-  const abs = path.isAbsolute(relOrAbs)
-    ? path.normalize(relOrAbs)
-    : path.normalize(path.join(workspaceRoot, relOrAbs));
+  const clientPath = normalizeClientPath(relOrAbs);
+  const abs = path.isAbsolute(clientPath)
+    ? path.normalize(clientPath)
+    : path.normalize(path.join(workspaceRoot, clientPath));
   const root = path.normalize(workspaceRoot);
   if (abs !== root && !abs.startsWith(root + path.sep)) {
     const err = new Error('Path outside workspace');
@@ -186,6 +187,17 @@ function resolveSafe(relOrAbs) {
     throw err;
   }
   return abs;
+}
+
+/**
+ * API paths may come from another platform (or an attacker) and therefore use
+ * either slash. Treat both as separators before containment checks; otherwise
+ * `..\secret` is traversal on Windows but only a missing literal filename on
+ * Linux, producing a 500 and inconsistent security behaviour.
+ */
+function normalizeClientPath(value, separator = path.sep) {
+  const raw = String(value || '');
+  return separator === '/' ? raw.replace(/\\/g, '/') : raw.replace(/\//g, '\\');
 }
 
 function toRel(abs) {
@@ -1176,7 +1188,7 @@ function getWorkspaceRoot() {
   return workspaceRoot;
 }
 
-module.exports = { startServer, stopServer, getWorkspaceRoot, app, server };
+module.exports = { startServer, stopServer, getWorkspaceRoot, normalizeClientPath, app, server };
 
 if (require.main === module) {
   startServer().catch((err) => {
