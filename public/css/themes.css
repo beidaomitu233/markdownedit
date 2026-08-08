@@ -1,36 +1,45 @@
-/* Typora-inspired minimal palette
-   Dark ≈ Typora Night; Light ≈ Typora GitHub/Newsprint calm whites */
+/* Codex theme tokens
+   light: codex-theme-v1 surface/ink/accent
+   dark: content #181818 · sidebar #1a212c
+*/
 
 :root,
 [data-theme="light"] {
+  /* codex-theme-v1 light
+     surface #ffffff · ink #1a1c1f · accent #339cff · contrast 45 */
   --bg: #ffffff;
-  --bg-sidebar: #f8f8f8;
-  --bg-hover: #eeeeee;
-  --bg-active: #e6f0fa;
+  --bg-sidebar: transparent;
+  --bg-hover: color-mix(in srgb, #1a1c1f 6%, #ffffff);
+  --bg-active: color-mix(in srgb, #339cff 12%, #ffffff);
   --bg-elevated: #ffffff;
   --bg-input: #ffffff;
-  --bg-code: #f5f5f5;
-  --bg-overlay: rgba(255, 255, 255, 0.92);
+  --bg-code: color-mix(in srgb, #1a1c1f 4.5%, #ffffff);
+  --bg-overlay: rgba(255, 255, 255, 0.94);
+  --bg-titlebar: #f0f2f5;
+  --bg-shell: #f0f2f5;
 
-  --fg: #333333;
-  --fg-secondary: #6a6a6a;
-  --fg-muted: #9a9a9a;
-  --fg-heading: #1a1a1a;
-  --fg-link: #4183c4;
-  --fg-accent: #4183c4;
+  --fg: #1a1c1f;
+  --fg-secondary: color-mix(in srgb, #1a1c1f 72%, #ffffff);
+  --fg-muted: color-mix(in srgb, #1a1c1f 45%, #ffffff);
+  --fg-heading: #1a1c1f;
+  --fg-link: #339cff;
+  --fg-accent: #339cff;
 
-  --border: #e8e8e8;
-  --border-soft: #f0f0f0;
-  --border-focus: #4183c4;
+  --border: transparent;
+  --border-soft: color-mix(in srgb, #1a1c1f 8%, #ffffff);
+  --border-focus: #339cff;
 
-  --danger: #c0392b;
-  --dirty: #c4a000;
+  --danger: #ba2623;
+  --dirty: #c48a00;
+  --diff-added: #00a240;
+  --diff-removed: #ba2623;
+  --skill: #924ff7;
 
-  --selection: rgba(65, 131, 196, 0.18);
-  --scroll-thumb: rgba(0, 0, 0, 0.12);
-  --scroll-thumb-hover: rgba(0, 0, 0, 0.22);
+  --selection: rgba(51, 156, 255, 0.18);
+  --scroll-thumb: rgba(26, 28, 31, 0.22);
+  --scroll-thumb-hover: rgba(26, 28, 31, 0.38);
 
-  --shadow: 0 8px 28px rgba(0, 0, 0, 0.08);
+  --shadow: 0 8px 28px rgba(26, 28, 31, 0.08);
   --font-ui: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
   --font-editor: "Segoe UI", "Helvetica Neue", "Microsoft YaHei", "PingFang SC", Georgia, serif;
   --font-mono: "Cascadia Code", "Fira Code", Consolas, monospace;
@@ -38,38 +47,50 @@
   --sidebar-width: 240px;
   --outline-width: 220px;
   --titlebar-height: 36px;
+  --pane-tabs-h: 36px;
+  --doc-pad-top: 36px;
   --content-max: 800px;
   --radius: 4px;
+  --panel-radius: 16px;
 }
 
-/* Typora Night — soft charcoal, not blue-grey mud */
+/* Codex dark: content #181818 · sidebar gradient #241f1c → #1a212c */
 [data-theme="dark"] {
-  --bg: #363b40;
-  --bg-sidebar: #2e3338;
-  --bg-hover: #40464d;
-  --bg-active: #3d4f5f;
-  --bg-elevated: #3a4046;
-  --bg-input: #2e3338;
-  --bg-code: #2b3035;
-  --bg-overlay: rgba(46, 51, 56, 0.96);
+  --bg: #181818;
+  --bg-sidebar: #1a212c;
+  --bg-sidebar-from: #241f1c;
+  --bg-sidebar-to: #1a212c;
+  --bg-sidebar-gradient: linear-gradient(165deg, #241f1c 0%, #1a212c 72%);
+  --bg-hover: #2d2d2d;
+  --bg-active: #243040;
+  --bg-elevated: #1f1f1f;
+  --bg-input: #1f1f1f;
+  --bg-code: #121212;
+  --bg-overlay: rgba(26, 33, 44, 0.96);
+  --bg-titlebar: #1a212c;
+  --bg-shell: #1a212c;
 
-  --fg: #c7c7c7;
-  --fg-secondary: #a0a0a0;
-  --fg-muted: #7a7a7a;
-  --fg-heading: #dedede;
-  --fg-link: #6cb2eb;
-  --fg-accent: #6cb2eb;
+  --fg: #e6edf3;
+  --fg-secondary: #b0b8c1;
+  --fg-muted: #7d8590;
+  --fg-heading: #f0f3f6;
+  --fg-link: #79b8ff;
+  --fg-accent: #79b8ff;
 
-  --border: #1f2326;
-  --border-soft: #2a2f34;
-  --border-focus: #6cb2eb;
+  --border: transparent;
+  --border-soft: #2d2d2d;
+  --border-focus: #79b8ff;
 
-  --danger: #e06c75;
-  --dirty: #d4b35a;
+  --danger: #f85149;
+  --dirty: #d29922;
+  --diff-added: #3fb950;
+  --diff-removed: #f85149;
+  --skill: #a371f7;
 
-  --selection: rgba(108, 178, 235, 0.22);
-  --scroll-thumb: rgba(255, 255, 255, 0.1);
-  --scroll-thumb-hover: rgba(255, 255, 255, 0.18);
+  --selection: rgba(121, 184, 255, 0.22);
+  --scroll-thumb: rgba(255, 255, 255, 0.16);
+  --scroll-thumb-hover: rgba(255, 255, 255, 0.28);
 
-  --shadow: 0 12px 36px rgba(0, 0, 0, 0.4);
+  --shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
+  --panel-radius: 16px;
 }

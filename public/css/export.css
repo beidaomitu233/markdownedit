@@ -1,0 +1,146 @@
+/* Document typography for exported HTML / PDF.
+   Deliberately theme-independent: exports are documents people print, mail and
+   archive, so they always render light with print-safe colours. */
+
+:root {
+  --doc-fg: #1f2328;
+  --doc-muted: #59636e;
+  --doc-border: #d1d9e0;
+  --doc-code-bg: #f6f8fa;
+  --doc-accent: #0969da;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  background: #ffffff;
+  color: var(--doc-fg);
+  font: 16px/1.75 "Segoe UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.md-export {
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 40px 32px 64px;
+}
+
+.md-export > *:first-child { margin-top: 0; }
+
+/* Headings */
+.md-export h1,
+.md-export h2,
+.md-export h3,
+.md-export h4,
+.md-export h5,
+.md-export h6 {
+  margin: 1.8em 0 0.6em;
+  font-weight: 600;
+  line-height: 1.3;
+  page-break-after: avoid;
+  break-after: avoid;
+}
+.md-export h1 { font-size: 2em; padding-bottom: 0.3em; border-bottom: 1px solid var(--doc-border); }
+.md-export h2 { font-size: 1.5em; padding-bottom: 0.3em; border-bottom: 1px solid var(--doc-border); }
+.md-export h3 { font-size: 1.25em; }
+.md-export h4 { font-size: 1em; }
+.md-export h5 { font-size: 0.9em; }
+.md-export h6 { font-size: 0.85em; color: var(--doc-muted); }
+
+.md-export p { margin: 0 0 1em; }
+.md-export a { color: var(--doc-accent); text-decoration: none; }
+.md-export a:hover { text-decoration: underline; }
+
+/* Lists */
+.md-export ul,
+.md-export ol { margin: 0 0 1em; padding-left: 2em; }
+.md-export li { margin: 0.25em 0; }
+.md-export li > ul,
+.md-export li > ol { margin: 0.25em 0; }
+.md-export input[type="checkbox"] { margin-right: 0.4em; }
+.md-export ul.vditor-task { list-style: none; padding-left: 1.2em; }
+
+/* Code */
+.md-export code {
+  padding: 0.2em 0.4em;
+  font: 0.88em/1.5 "Cascadia Code", "Fira Code", Consolas, monospace;
+  background: var(--doc-code-bg);
+  border-radius: 4px;
+}
+.md-export pre {
+  margin: 0 0 1em;
+  padding: 14px 16px;
+  overflow: auto;
+  background: var(--doc-code-bg);
+  border: 1px solid var(--doc-border);
+  border-radius: 6px;
+  page-break-inside: avoid;
+  break-inside: avoid;
+}
+.md-export pre code {
+  display: block;
+  padding: 0;
+  background: none;
+  font-size: 0.85em;
+  line-height: 1.6;
+  white-space: pre;
+}
+
+/* Quotes and rules */
+.md-export blockquote {
+  margin: 0 0 1em;
+  padding: 0.2em 1em;
+  color: var(--doc-muted);
+  border-left: 4px solid var(--doc-border);
+}
+.md-export hr {
+  height: 1px;
+  margin: 2em 0;
+  border: none;
+  background: var(--doc-border);
+}
+
+/* Tables */
+.md-export table {
+  width: 100%;
+  margin: 0 0 1em;
+  border-collapse: collapse;
+  font-size: 0.95em;
+  page-break-inside: avoid;
+  break-inside: avoid;
+}
+.md-export th,
+.md-export td {
+  padding: 7px 12px;
+  border: 1px solid var(--doc-border);
+  text-align: left;
+}
+.md-export th { background: var(--doc-code-bg); font-weight: 600; }
+
+/* Media */
+.md-export img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 4px;
+  page-break-inside: avoid;
+  break-inside: avoid;
+}
+.md-export figure { margin: 0 0 1em; }
+
+/* Footnotes */
+.md-export .footnotes { font-size: 0.9em; color: var(--doc-muted); }
+.md-export .footnotes hr { margin: 2.5em 0 1em; }
+
+@page {
+  size: A4;
+  margin: 16mm 14mm;
+}
+
+@media print {
+  body { background: #fff; }
+  .md-export { max-width: none; padding: 0; }
+  .md-export a { color: var(--doc-fg); text-decoration: underline; }
+  .md-export pre,
+  .md-export blockquote,
+  .md-export table { page-break-inside: avoid; }
+}

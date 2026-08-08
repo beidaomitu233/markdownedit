@@ -2,9 +2,19 @@
 <html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
+  <!--
+    CSP is sent as a response header by server/index.js (it needs a hash of the
+    vditor icon asset, computed at boot). A meta CSP here would intersect with
+    it and block that hash, so there deliberately isn't one.
+  -->
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Markdown</title>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/vditor@3.10.9/dist/index.css" />
+  <link rel="stylesheet" href="/vendor/vditor/dist/index.css" />
+  <link
+    id="hljs-theme"
+    rel="stylesheet"
+    href="/vendor/vditor/dist/js/highlight.js/styles/github-dark.min.css"
+  />
   <link rel="stylesheet" href="/css/themes.css" />
   <link rel="stylesheet" href="/css/app.css" />
 </head>
@@ -14,11 +24,11 @@
     <header class="titlebar" id="titlebar">
       <div class="titlebar-drag">
         <button type="button" class="ghost-btn sm" id="btn-toggle-sidebar" title="资源管理器 (Ctrl+B)">☰</button>
-        <button type="button" class="ghost-btn sm" id="btn-toggle-outline" title="大纲 (Ctrl+Shift+O)">☰≡</button>
         <span class="doc-title" id="window-title"></span>
         <span class="dirty-dot" id="dirty-dot" hidden>●</span>
       </div>
       <div class="titlebar-actions">
+        <button type="button" class="ghost-btn sm" id="btn-settings" title="设置" aria-haspopup="dialog">⚙</button>
         <button type="button" class="ghost-btn sm" id="btn-theme" title="浅色 / 深色">◐</button>
         <!-- Window controls: only meaningful in Electron; always rendered, hidden in browser via CSS -->
         <div class="win-controls" id="win-controls" hidden>
@@ -41,6 +51,7 @@
         <div class="side-head">
           <span class="side-label">文件</span>
           <div class="side-head-actions">
+            <button type="button" class="ghost-btn sm" id="btn-open-file" title="打开单个文件 (Ctrl+Shift+N)">📄</button>
             <button type="button" class="ghost-btn sm" id="btn-open-folder" title="打开文件夹 (Ctrl+O)">📂</button>
             <button type="button" class="ghost-btn sm" id="btn-new-file" title="新建 (Ctrl+N)" disabled>＋</button>
             <button type="button" class="ghost-btn sm" id="btn-new-folder" title="新建文件夹" disabled hidden></button>
@@ -57,43 +68,98 @@
       </aside>
       <div class="sidebar-resizer" id="sidebar-resizer" title="拖动调整宽度"></div>
 
-      <!-- 2) Outline — left of content (like Typora / reference) -->
-      <aside class="outline-panel" id="outline-panel">
-        <div class="outline-head">
-          <button type="button" class="outline-collapse" id="outline-collapse" title="收起大纲">«</button>
-        </div>
-        <div class="outline-list" id="outline-list">
-          <div class="outline-empty">—</div>
-        </div>
-      </aside>
-      <div class="outline-resizer" id="outline-resizer" title="拖动调整宽度"></div>
-
-      <!-- 3) Writing surface -->
+      <!-- Content + seamless outline (no chrome, hover to reveal) -->
       <section class="editor-area" id="editor-area">
-        <div class="tabs" id="tabs" hidden></div>
-        <div class="welcome" id="welcome">
-          <p class="welcome-quiet">打开文件夹开始写作</p>
-          <p class="welcome-keys"><kbd>Ctrl</kbd>+<kbd>O</kbd> 打开 · <kbd>Ctrl</kbd>+<kbd>B</kbd> 文件 · <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> 大纲</p>
+        <!-- Invisible hot edge: hover left of content to peek outline -->
+        <div class="outline-hot-edge" id="outline-hot-edge" title=""></div>
+
+        <aside class="outline-panel" id="outline-panel" aria-label="大纲">
+          <div class="outline-head">
+            <button type="button" class="outline-pin" id="outline-pin" title="固定大纲">📌</button>
+          </div>
+          <div class="outline-list" id="outline-list">
+            <div class="outline-empty">—</div>
+          </div>
+        </aside>
+
+        <div class="editor-main" id="editor-main">
+          <div class="tabs" id="tabs" hidden></div>
+          <div class="welcome" id="welcome">
+            <p class="welcome-quiet">打开一个文件，或拖入文件 / 文件夹开始</p>
+            <div class="welcome-actions">
+              <button type="button" class="primary-btn" id="btn-welcome-file">打开文件</button>
+              <button type="button" class="secondary-btn" id="btn-welcome-folder">打开文件夹</button>
+            </div>
+            <p class="welcome-keys"><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> 文件 · <kbd>Ctrl</kbd>+<kbd>O</kbd> 文件夹 · <kbd>Ctrl</kbd>+<kbd>S</kbd> 保存</p>
+            <!-- Recently opened workspaces; hidden until there is at least one -->
+            <div class="recent-wrap" id="recent-wrap" hidden>
+              <div class="recent-title">最近打开</div>
+              <div class="recent-list" id="recent-list"></div>
+            </div>
+          </div>
+          <div class="panes" id="panes" hidden></div>
         </div>
-        <div class="panes" id="panes" hidden></div>
       </section>
     </div>
 
     <footer class="status-bar" id="status-bar">
       <span id="status-path"></span>
       <span class="status-right">
+        <!-- Only shown when it is not the boring case (UTF-8, rich editing) -->
+        <span id="status-encoding" hidden></span>
         <span id="status-dirty"></span>
         <span id="status-words"></span>
       </span>
     </footer>
   </div>
 
+  <!-- In-document find / replace (Ctrl+F, Ctrl+H) — floats over the editor -->
+  <div class="find-panel" id="find-panel" hidden>
+    <div class="find-row">
+      <input type="text" id="find-input" placeholder="查找" spellcheck="false" autocomplete="off" />
+      <span class="find-count" id="find-count"></span>
+      <button type="button" class="find-btn" id="find-prev" title="上一个 (Shift+Enter)">↑</button>
+      <button type="button" class="find-btn" id="find-next" title="下一个 (Enter)">↓</button>
+      <button type="button" class="find-btn" id="find-toggle-replace" title="显示 / 隐藏替换 (Ctrl+H)">⇅</button>
+      <button type="button" class="find-btn" id="find-close" title="关闭 (Esc)">✕</button>
+    </div>
+    <div class="find-row" id="find-replace-row" hidden>
+      <input type="text" id="find-replace-input" placeholder="替换为" spellcheck="false" autocomplete="off" />
+      <button type="button" class="find-btn wide" id="find-replace-one" title="替换当前 (Enter)">替换</button>
+      <button type="button" class="find-btn wide" id="find-replace-all" title="全部替换 (Ctrl+Enter)">全部</button>
+    </div>
+    <div class="find-opts">
+      <label class="quiet-check"><input type="checkbox" id="find-case" /> 区分大小写</label>
+      <label class="quiet-check"><input type="checkbox" id="find-word" /> 全词匹配</label>
+      <label class="quiet-check"><input type="checkbox" id="find-regex" /> 正则</label>
+    </div>
+  </div>
+
   <div class="overlay" id="search-overlay" hidden>
     <div class="overlay-card search-card">
       <input type="search" id="search-input" placeholder="在工作区中搜索…" spellcheck="false" autocomplete="off" />
-      <label class="quiet-check"><input type="checkbox" id="search-case" /> 区分大小写</label>
+      <div class="search-opts">
+        <label class="quiet-check"><input type="checkbox" id="search-case" /> 区分大小写</label>
+        <label class="quiet-check"><input type="checkbox" id="search-word" /> 全词匹配</label>
+        <label class="quiet-check"><input type="checkbox" id="search-regex" /> 正则表达式</label>
+      </div>
       <div class="search-meta" id="search-meta"></div>
       <div class="search-results" id="search-results"></div>
+    </div>
+  </div>
+
+  <!-- Command palette (Ctrl+Shift+P). The command list lives in app.js. -->
+  <div class="overlay top" id="palette-overlay" hidden>
+    <div class="overlay-card quickopen-card">
+      <input type="text" id="palette-input" placeholder="输入命令…" spellcheck="false" autocomplete="off" />
+      <div class="quickopen-list" id="palette-list"></div>
+    </div>
+  </div>
+
+  <div class="overlay top" id="quickopen-overlay" hidden>
+    <div class="overlay-card quickopen-card">
+      <input type="text" id="quickopen-input" placeholder="按文件名跳转…" spellcheck="false" autocomplete="off" />
+      <div class="quickopen-list" id="quickopen-list"></div>
     </div>
   </div>
 
@@ -127,6 +193,179 @@
     </div>
   </div>
 
+  <div class="overlay" id="draft-modal" hidden>
+    <div class="overlay-card modal-card">
+      <div class="modal-head"><span>发现未保存的草稿</span></div>
+      <div class="draft-lead" id="draft-lead"></div>
+      <div class="draft-meta" id="draft-meta"></div>
+      <pre class="draft-preview" id="draft-preview"></pre>
+      <div class="modal-actions">
+        <button type="button" class="text-btn danger" id="draft-discard">丢弃草稿</button>
+        <button type="button" class="text-btn muted" id="draft-later">暂不恢复</button>
+        <button type="button" class="text-btn" id="draft-restore">恢复草稿</button>
+      </div>
+    </div>
+  </div>
+
+  <!--
+    Local history: the versions a save replaced. Restoring only fills the editor
+    and leaves it dirty — writing straight to disk would replace the current file
+    with no way back except another history entry.
+  -->
+  <div class="overlay" id="history-modal" hidden>
+    <div class="overlay-card history-card">
+      <div class="modal-head">
+        <span id="history-title">本地历史</span>
+        <button type="button" class="ghost-btn" id="history-close" title="关闭 (Esc)">✕</button>
+      </div>
+      <div class="history-body">
+        <div class="history-list" id="history-list"></div>
+        <pre class="history-preview" id="history-preview"></pre>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="text-btn" id="history-restore" disabled>放回编辑器</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="overlay" id="settings-modal" hidden>
+    <div class="overlay-card settings-card">
+      <div class="modal-head settings-head">
+        <div>
+          <strong>设置</strong>
+          <span class="settings-subtitle">更改会自动保存</span>
+        </div>
+        <button type="button" class="ghost-btn" id="settings-close" title="关闭 (Esc)">✕</button>
+      </div>
+      <div class="settings-layout">
+        <nav class="settings-nav" aria-label="设置分类">
+          <button type="button" class="settings-nav-item active" data-settings-section="general">通用</button>
+          <button type="button" class="settings-nav-item" data-settings-section="appearance">外观</button>
+          <button type="button" class="settings-nav-item" data-settings-section="editor">编辑器</button>
+          <button type="button" class="settings-nav-item" data-settings-section="updates">更新与关于</button>
+        </nav>
+
+        <div class="settings-body">
+          <section class="settings-section active" data-settings-panel="general">
+            <h2>通用</h2>
+            <p class="settings-section-lead">控制文件保存和下次启动时的行为。</p>
+            <div class="settings-list">
+              <label class="settings-item settings-toggle">
+                <span><strong>自动保存</strong><small>停止输入后自动写入当前文件</small></span>
+                <input type="checkbox" id="settings-autosave" />
+              </label>
+              <label class="settings-item">
+                <span><strong>自动保存间隔</strong><small>大文件建议使用更长间隔</small></span>
+                <select id="set-autosave-delay">
+                  <option value="1500">1.5 秒（默认）</option>
+                  <option value="3000">3 秒</option>
+                  <option value="5000">5 秒</option>
+                  <option value="10000">10 秒</option>
+                </select>
+              </label>
+              <label class="settings-item settings-toggle">
+                <span><strong>恢复上次会话</strong><small>重新打开标签页、分栏和滚动位置</small></span>
+                <input type="checkbox" id="settings-session" />
+              </label>
+            </div>
+          </section>
+
+          <section class="settings-section" data-settings-panel="appearance" hidden>
+            <h2>外观</h2>
+            <p class="settings-section-lead">使用系统化的默认控件，保持界面清晰一致。</p>
+            <div class="settings-list">
+              <label class="settings-item"><span><strong>主题</strong></span><select id="set-theme"><option value="dark">深色</option><option value="light">浅色</option></select></label>
+              <label class="settings-item"><span><strong>正文字体</strong></span><select id="set-font"><option value="default">默认（无衬线）</option><option value="serif">衬线（宋体 / Georgia）</option><option value="sans">系统无衬线</option><option value="mono">等宽</option></select></label>
+              <label class="settings-item"><span><strong>字号</strong></span><select id="set-font-size"><option value="15">15 px</option><option value="16">16 px</option><option value="17">17 px（默认）</option><option value="18">18 px</option><option value="19">19 px</option><option value="21">21 px</option></select></label>
+              <label class="settings-item"><span><strong>行高</strong></span><select id="set-line-height"><option value="1.5">1.5（紧凑）</option><option value="1.8">1.8（默认）</option><option value="2">2.0（宽松）</option><option value="2.2">2.2</option></select></label>
+              <div class="settings-item"><span><strong>内容宽度</strong><small>正文区域占编辑器的比例</small></span><div class="settings-width-group" role="radiogroup" aria-label="内容宽度"><button type="button" class="settings-width-btn" data-width="60">60%</button><button type="button" class="settings-width-btn" data-width="65">65%</button><button type="button" class="settings-width-btn" data-width="70">70%</button></div></div>
+            </div>
+          </section>
+
+          <section class="settings-section" data-settings-panel="editor" hidden>
+            <h2>编辑器</h2>
+            <p class="settings-section-lead">保存保护与粘贴图片位置。</p>
+            <div class="settings-list">
+              <label class="settings-item settings-toggle">
+                <span><strong>保存保护</strong><small>保存前检查 Markdown 重新打开后是否会变化</small></span>
+                <input type="checkbox" id="settings-save-guard" />
+              </label>
+              <label class="settings-item">
+                <span><strong>粘贴图片位置</strong><small id="set-image-dir-hint"></small></span>
+                <select id="set-image-dir"><option value="sibling">文档同级 assets/</option><option value="perDoc">assets/&lt;文档名&gt;/</option><option value="root">工作区根 assets/</option></select>
+              </label>
+              <div class="settings-info">超过 5 万字符的 Markdown 会自动使用纯文本模式，避免富文本解析导致界面卡死；可从命令面板手动强制切回。</div>
+            </div>
+          </section>
+
+          <section class="settings-section" data-settings-panel="updates" hidden>
+            <h2>更新与关于</h2>
+            <p class="settings-section-lead">通过 GitHub Releases 获取经过验证的正式版本。</p>
+            <div class="settings-list">
+              <div class="settings-item version-item">
+                <span><strong>Markdown 本地编辑器</strong><small id="settings-version">正在读取版本…</small></span>
+                <button type="button" class="secondary-btn" id="settings-update-button">检查更新</button>
+              </div>
+              <div class="settings-update-status" id="settings-update-status">当前已是最新版本</div>
+              <div class="settings-info">更新包来自本项目 GitHub Release。下载完成后由你确认重启安装，不会在编辑时突然退出。</div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <aside class="update-card" id="update-card" hidden aria-live="polite">
+    <div class="update-card-head"><strong id="update-card-title">应用更新</strong><span id="update-card-percent"></span></div>
+    <div class="update-card-text" id="update-card-text">正在检查更新…</div>
+    <div class="update-progress" id="update-progress"><span id="update-progress-bar"></span></div>
+    <div class="update-card-actions">
+      <button type="button" class="ghost-btn" id="update-card-dismiss">稍后</button>
+      <button type="button" class="primary-btn" id="update-card-action" hidden>下载更新</button>
+    </div>
+  </aside>
+
+  <!--
+    Generic confirmation. Replaces window.confirm(), which in a frameless window
+    is a jarring OS-chrome box and, worse, blocks the whole renderer while it is
+    up (the crash-draft prompt used to freeze the editor for exactly that
+    reason). Button labels are set by the caller, so the choice always names the
+    action instead of saying 确定 / 取消.
+  -->
+  <div class="overlay" id="confirm-modal" hidden>
+    <div class="overlay-card modal-card sm">
+      <div class="modal-head"><span id="confirm-title">确认</span></div>
+      <div class="draft-lead" id="confirm-lead"></div>
+      <div class="draft-meta" id="confirm-detail"></div>
+      <div class="modal-actions">
+        <button type="button" class="text-btn muted" id="confirm-cancel">取消</button>
+        <button type="button" class="text-btn" id="confirm-ok">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="overlay" id="guard-modal" hidden>
+    <div class="overlay-card modal-card">
+      <div class="modal-head"><span id="guard-title">保存会改变文件内容</span></div>
+      <div class="draft-lead" id="guard-lead"></div>
+      <div class="draft-meta" id="guard-cause"></div>
+      <div class="guard-diff">
+        <div class="guard-side">
+          <div class="guard-side-head">现在的内容</div>
+          <pre class="draft-preview" id="guard-before"></pre>
+        </div>
+        <div class="guard-side">
+          <div class="guard-side-head">重新打开后会变成</div>
+          <pre class="draft-preview" id="guard-after"></pre>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="text-btn muted" id="guard-cancel">取消保存</button>
+        <button type="button" class="text-btn danger" id="guard-save">仍然保存</button>
+      </div>
+    </div>
+  </div>
+
   <div class="context-menu" id="context-menu" hidden>
     <button type="button" data-action="open">打开</button>
     <button type="button" data-action="open-side">在右侧打开</button>
@@ -134,26 +373,32 @@
     <button type="button" data-action="new-file">新建文件</button>
     <button type="button" data-action="new-folder">新建文件夹</button>
     <div class="menu-sep"></div>
+    <button type="button" data-action="copy-path">复制路径</button>
+    <button type="button" data-action="copy-rel-path">复制相对路径</button>
+    <button type="button" data-action="reveal">在资源管理器中显示</button>
+    <div class="menu-sep"></div>
     <button type="button" data-action="rename">重命名</button>
     <button type="button" data-action="delete" class="danger">删除</button>
   </div>
 
-  <span id="status-mode" hidden></span>
+  <!--
+    Off-screen state carriers. #btn-save is the enable/disable handle the save
+    shortcut and the tab bar both read; #status-panes is the pane counter. The
+    long tail of stubs that used to live here (mode switches, dropdown shells,
+    outline rail) belonged to UI that no longer exists and is gone.
+  -->
   <span id="status-panes" hidden></span>
   <button type="button" id="btn-save" hidden disabled></button>
-  <button type="button" id="btn-outline" hidden></button>
-  <button type="button" id="btn-split" hidden></button>
-  <div id="dropdown-file" hidden></div>
-  <div id="dropdown-view" hidden></div>
-  <div id="panel-explorer"></div>
-  <div id="panel-search" hidden></div>
-  <div id="block-files"></div>
-  <div id="block-outline"></div>
-  <div id="outline-rail" hidden></div>
-  <button type="button" id="toggle-files" hidden></button>
-  <button type="button" id="toggle-outline-block" hidden></button>
 
-  <script src="https://cdn.jsdelivr.net/npm/vditor@3.10.9/dist/index.min.js"></script>
+  <!--
+    Vditor loads its icon sprite with addScriptSync(), which injects the file
+    contents as an INLINE <script> — blocked by our CSP. It skips that entirely
+    when an element with this id already exists, so we load the same file as a
+    normal external script. Must sit inside <body>: the sprite is inserted via
+    document.body.insertAdjacentHTML.
+  -->
+  <script id="vditorIconScript" src="/vendor/vditor/dist/js/icons/material.js"></script>
+  <script src="/vendor/vditor/dist/index.min.js"></script>
   <script src="/js/app.js"></script>
 </body>
 </html>
