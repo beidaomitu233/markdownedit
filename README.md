@@ -10,7 +10,7 @@
 
 不做的事：云同步、协作、插件市场、移动端。
 
-当前版本 v1.3.0。开发与验证都在 Windows 11 上进行，macOS / Linux 未验证（见"已知限制"）。
+当前版本 v1.3.1。开发与验证都在 Windows 11 上进行，macOS / Linux 未验证（见"已知限制"）。
 
 ---
 
@@ -45,13 +45,13 @@
 
 几个不能动的约束，以及原因：
 
-| 约束 | 原因 |
-| --- | --- |
-| 不引入 CDN / 远程资源 | 断网、内网、离线打包场景必须可用 |
-| 磁盘上只写纯 markdown | 文件要能被任何别的工具直接打开；富功能不得破坏 md 往返 |
-| 前端不引入 bundler / TypeScript | 保持"改完刷新就生效"，也让 Electron 打包体积可控 |
-| `/api` 一律带 token | 本机端口对任意网页都是可达的；无鉴权等于把整块磁盘交出去 |
-| 不写内联 `<script>` 和 `onclick=""` | 会被 CSP 拦掉，而且是静默失败，只有控制台里能看到 |
+| 约束                                | 原因                                                     |
+| ----------------------------------- | -------------------------------------------------------- |
+| 不引入 CDN / 远程资源               | 断网、内网、离线打包场景必须可用                         |
+| 磁盘上只写纯 markdown               | 文件要能被任何别的工具直接打开；富功能不得破坏 md 往返   |
+| 前端不引入 bundler / TypeScript     | 保持"改完刷新就生效"，也让 Electron 打包体积可控         |
+| `/api` 一律带 token                 | 本机端口对任意网页都是可达的；无鉴权等于把整块磁盘交出去 |
+| 不写内联 `<script>` 和 `onclick=""` | 会被 CSP 拦掉，而且是静默失败，只有控制台里能看到        |
 
 ---
 
@@ -107,11 +107,11 @@ npm run dist:portable  # 只出便携版
 
 产物在 `release/`（已被 gitignore）：
 
-| 文件 | 说明 |
-| --- | --- |
-| `Markdown本地编辑器-1.3.0-x64.exe` | NSIS 安装包。非一键、可改安装目录、装到当前用户（不要求管理员）、建桌面与开始菜单快捷方式、注册 `.md`/`.markdown`/`.mdx` 关联 |
-| `Markdown本地编辑器-1.3.0-portable.exe` | 便携版，解压到临时目录后运行，不写注册表、不注册文件关联 |
-| `release/win-unpacked/` | `--dir` 的免安装目录，冒烟验证用 |
+| 文件                                    | 说明                                                                                                                          |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `Markdown本地编辑器-1.3.1-x64.exe`      | NSIS 安装包。非一键、可改安装目录、装到当前用户（不要求管理员）、建桌面与开始菜单快捷方式、注册 `.md`/`.markdown`/`.mdx` 关联 |
+| `Markdown本地编辑器-1.3.1-portable.exe` | 便携版，解压到临时目录后运行，不写注册表、不注册文件关联                                                                      |
+| `release/win-unpacked/`                 | `--dir` 的免安装目录，冒烟验证用                                                                                              |
 
 打包清单见 `package.json` 的 `build.files`：只带 `electron/`、`server/`、`public/`、`package.json`，`samples/` 和 sourcemap 被排除。
 虽然开了 `asar`，Vditor 是从 `node_modules/vditor` 目录直接服务出去的，所以生产依赖会一并打进 asar。
@@ -158,12 +158,12 @@ npm run format:check
 
 `test/` 下四个文件，跑完大约几秒：
 
-| 文件 | 覆盖 |
-| --- | --- |
-| `test/server-api.test.js` | token 鉴权（缺 token / 错 token，全路由 403）、Host 白名单、CSP 响应头、路径穿越拦截、保存冲突 409、`/api/raw` 字节原样返回、树与搜索、WebSocket 握手鉴权 |
-| `test/outline.test.js` | 大纲解析 `parseHeadings`：层级/行号、代码围栏、front matter、行内标记剥离，以及两处已知行为（未闭合 front matter、缩进标题） |
-| `test/app-helpers.test.js` | `isMarkdownPath` / `escapeHtml` / `encPath` / `fuzzyScore` |
-| `test/syntax.test.js` | 所有 JS 能被解析（前端没有构建步骤，语法错误否则要等用户看到白屏）、前端没有 CDN 引用、`index.html` 没有内联脚本 / 内联事件属性 |
+| 文件                       | 覆盖                                                                                                                                                      |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `test/server-api.test.js`  | token 鉴权（缺 token / 错 token，全路由 403）、Host 白名单、CSP 响应头、路径穿越拦截、保存冲突 409、`/api/raw` 字节原样返回、树与搜索、WebSocket 握手鉴权 |
+| `test/outline.test.js`     | 大纲解析 `parseHeadings`：层级/行号、代码围栏、front matter、行内标记剥离，以及两处已知行为（未闭合 front matter、缩进标题）                              |
+| `test/app-helpers.test.js` | `isMarkdownPath` / `escapeHtml` / `encPath` / `fuzzyScore`                                                                                                |
+| `test/syntax.test.js`      | 所有 JS 能被解析（前端没有构建步骤，语法错误否则要等用户看到白屏）、前端没有 CDN 引用、`index.html` 没有内联脚本 / 内联事件属性                           |
 
 服务端测试直接 `require('server/index.js').startServer({ port: 0 })`，在临时目录里建工作区，跑完 `stopServer()`。
 
@@ -211,21 +211,21 @@ markdowedit/
 
 ## 快捷键
 
-| 快捷键 | 作用 |
-| --- | --- |
-| `Ctrl+S` | 保存当前文档 |
-| `Ctrl+P` | 按文件名模糊快速打开 |
-| `Ctrl+N` | 新建文件 |
-| `Ctrl+O` | 打开文件夹 |
-| `Ctrl+Shift+N` | 打开单个文件 |
-| `Ctrl+W` | 关闭当前标签（不是关窗口） |
-| `Ctrl+Tab` / `Ctrl+Shift+Tab` | 在当前分栏内切换标签 |
-| `Ctrl+B` | 显示 / 隐藏资源管理器 |
-| `Ctrl+Shift+O` | 固定 / 隐藏大纲 |
-| `Ctrl+Shift+F` | 全局搜索 |
-| `Ctrl+Shift+\` | 向右分栏（最多 3 栏） |
-| `Ctrl+\` | 切换深浅主题 |
-| `Esc` | 关闭当前浮层 |
+| 快捷键                        | 作用                       |
+| ----------------------------- | -------------------------- |
+| `Ctrl+S`                      | 保存当前文档               |
+| `Ctrl+P`                      | 按文件名模糊快速打开       |
+| `Ctrl+N`                      | 新建文件                   |
+| `Ctrl+O`                      | 打开文件夹                 |
+| `Ctrl+Shift+N`                | 打开单个文件               |
+| `Ctrl+W`                      | 关闭当前标签（不是关窗口） |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | 在当前分栏内切换标签       |
+| `Ctrl+B`                      | 显示 / 隐藏资源管理器      |
+| `Ctrl+Shift+O`                | 固定 / 隐藏大纲            |
+| `Ctrl+Shift+F`                | 全局搜索                   |
+| `Ctrl+Shift+\`                | 向右分栏（最多 3 栏）      |
+| `Ctrl+\`                      | 切换深浅主题               |
+| `Esc`                         | 关闭当前浮层               |
 
 编辑器内 `Ctrl+V` 粘贴图片会写到文档同级的 `assets/`，并插入相对路径。
 

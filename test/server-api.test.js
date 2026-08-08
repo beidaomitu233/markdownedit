@@ -9,7 +9,7 @@ const path = require('node:path');
 const fsp = require('node:fs/promises');
 
 const WebSocket = require('ws');
-const { startServer, stopServer } = require('../server/index.js');
+const { startServer, stopServer, normalizeClientPath } = require('../server/index.js');
 
 let port = 0;
 let token = '';
@@ -167,6 +167,11 @@ test('every response carries the CSP header', async () => {
 });
 
 // ───────── path containment ─────────
+
+test('client paths normalize both slash styles on every host OS', () => {
+  assert.equal(normalizeClientPath('..\\secret.md', '/'), '../secret.md');
+  assert.equal(normalizeClientPath('../secret.md', '\\'), '..\\secret.md');
+});
 
 test('paths outside the workspace are rejected', async () => {
   for (const p of [
