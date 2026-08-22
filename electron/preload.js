@@ -4,6 +4,8 @@ contextBridge.exposeInMainWorld('desktop', {
   isElectron: true,
   pickFolder: () => ipcRenderer.invoke('desktop:pickFolder'),
   pickFile: () => ipcRenderer.invoke('desktop:pickFile'),
+  // One dialog for both: { kind: 'dir'|'file', path } or null
+  pickPath: () => ipcRenderer.invoke('desktop:pickPath'),
   getAppInfo: () => ipcRenderer.invoke('desktop:getAppInfo'),
   getUpdateState: () => ipcRenderer.invoke('desktop:updateGetState'),
   checkForUpdates: () => ipcRenderer.invoke('desktop:updateCheck'),

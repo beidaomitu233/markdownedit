@@ -557,8 +557,11 @@ body:not(.is-electron) .win-controls { display: none !important; }
 }
 
 /*
- * Outline: absolute overlay — does NOT squeeze the writing column.
- * Top aligns with document title (tabs + doc pad), not the file sidebar.
+ * Outline, Feishu-style: no card, no background, no border — just the heading
+ * text floating at the left edge of the content canvas. It stays transparent
+ * so the document reads through it while it is open; the narrow measure keeps
+ * it from covering the writing column (which is centered in the remaining
+ * space). Only the hover pin control needs a surface.
  */
 .outline-panel {
   --outline-align-top: calc(var(--pane-tabs-h, 36px) + var(--doc-pad-top, 36px));
@@ -567,14 +570,13 @@ body:not(.is-electron) .win-controls { display: none !important; }
   top: 0;
   bottom: 0;
   z-index: 10;
-  width: var(--outline-width, 220px);
-  max-width: min(360px, 40vw);
-  min-width: 160px;
+  width: var(--outline-width, 168px);
+  max-width: min(220px, 22vw);
+  min-width: 120px;
   overflow: hidden;
   opacity: 0;
   pointer-events: none;
-  background: color-mix(in srgb, var(--bg) 92%, transparent);
-  backdrop-filter: blur(10px);
+  background: transparent;
   border: none;
   display: flex;
   flex-direction: column;
@@ -597,7 +599,7 @@ body:not(.is-electron) .win-controls { display: none !important; }
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  padding: 0 8px 4px;
+  padding: 0 6px 4px;
   flex-shrink: 0;
   min-height: 28px;
   opacity: 0;
@@ -613,8 +615,8 @@ body:not(.is-electron) .win-controls { display: none !important; }
 }
 
 .outline-pin {
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   border-radius: 4px;
   color: var(--fg-muted);
   font-size: 12px;
@@ -622,6 +624,7 @@ body:not(.is-electron) .win-controls { display: none !important; }
   align-items: center;
   justify-content: center;
   line-height: 1;
+  background: color-mix(in srgb, var(--bg) 80%, transparent);
 }
 .outline-pin:hover {
   background: var(--bg-hover);
@@ -634,47 +637,49 @@ body:not(.is-electron) .win-controls { display: none !important; }
 .outline-list {
   flex: 1;
   overflow: auto;
-  padding: 4px 8px 24px 4px;
+  padding: 4px 6px 24px 10px;
   background: transparent;
 }
 
-/* Hierarchical TOC — no frame, just text in content canvas */
+/* Feishu TOC: plain text, tight indents, no boxes */
 .outline-item {
   display: block;
   width: 100%;
   text-align: left;
-  padding: 5px 10px;
-  font-size: 13.5px;
-  color: var(--fg-secondary);
+  padding: 3px 8px;
+  font-size: 12.5px;
+  color: var(--fg-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  line-height: 1.5;
+  line-height: 1.6;
   border: none;
   border-radius: 4px;
   background: transparent;
 }
 .outline-item:hover {
   color: var(--fg);
-  background: color-mix(in srgb, var(--fg) 6%, transparent);
+  background: color-mix(in srgb, var(--fg) 5%, transparent);
 }
 .outline-item.active {
   color: var(--fg-accent);
-  background: color-mix(in srgb, var(--fg-accent) 10%, transparent);
+  background: transparent;
+  font-weight: 600;
 }
 .outline-item.l1 {
-  padding-left: 10px;
+  padding-left: 8px;
   font-weight: 600;
-  color: var(--fg);
-  margin-top: 6px;
+  font-size: 13px;
+  color: var(--fg-secondary);
+  margin-top: 5px;
 }
 .outline-item.l1:first-child { margin-top: 0; }
-.outline-item.l2 { padding-left: 20px; }
-.outline-item.l3 { padding-left: 30px; font-size: 12px; }
+.outline-item.l2 { padding-left: 18px; }
+.outline-item.l3 { padding-left: 28px; font-size: 12px; }
 .outline-item.l4,
 .outline-item.l5,
 .outline-item.l6 {
-  padding-left: 40px;
+  padding-left: 38px;
   font-size: 11.5px;
   color: var(--fg-muted);
 }
@@ -1948,13 +1953,14 @@ body:not(.is-electron) .win-controls { display: none !important; }
   background: var(--bg-hover);
 }
 
-/* The menu follows the reference layout but only advertises formats supported here. */
+/* Feishu-style slash card: the list opens directly on "/", no filter box.
+   Typing after the slash filters via the key bridge in app.js. */
 .slash-menu {
   position: fixed;
   z-index: 1300;
-  width: min(344px, calc(100vw - 16px));
-  max-height: min(520px, calc(100vh - 16px));
-  padding: 7px;
+  width: min(248px, calc(100vw - 16px));
+  max-height: min(430px, calc(100vh - 16px));
+  padding: 6px;
   overflow: hidden;
   border: 1px solid var(--border-soft);
   border-radius: 10px;
@@ -1964,21 +1970,8 @@ body:not(.is-electron) .win-controls { display: none !important; }
   -webkit-app-region: no-drag;
 }
 .slash-menu[hidden] { display: none !important; }
-.slash-search {
-  width: 100%;
-  height: 34px;
-  padding: 0 10px;
-  border: 1px solid var(--border-soft);
-  border-radius: 7px;
-  outline: none;
-  color: var(--fg);
-  background: var(--bg-input);
-  font-size: 13px;
-}
-.slash-search:focus { border-color: var(--border-focus); }
 .slash-list {
-  max-height: min(462px, calc(100vh - 86px));
-  margin-top: 5px;
+  max-height: min(418px, calc(100vh - 24px));
   padding-right: 2px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -1992,11 +1985,11 @@ body:not(.is-electron) .win-controls { display: none !important; }
 }
 .slash-item {
   display: grid;
-  grid-template-columns: 32px minmax(0, 1fr) auto;
+  grid-template-columns: 30px minmax(0, 1fr);
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 38px;
+  min-height: 34px;
   padding: 4px 9px;
   border-radius: 7px;
   color: var(--fg-secondary);
@@ -2011,8 +2004,8 @@ body:not(.is-electron) .win-controls { display: none !important; }
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border-radius: 6px;
   color: var(--fg-accent);
   background: color-mix(in srgb, var(--fg-accent) 10%, transparent);
@@ -2023,16 +2016,7 @@ body:not(.is-electron) .win-controls { display: none !important; }
 .slash-title {
   min-width: 0;
   overflow: hidden;
-  font-size: 14px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.slash-hint {
-  max-width: 105px;
-  overflow: hidden;
-  color: var(--fg-muted);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 13.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2360,7 +2344,6 @@ body.os-drop-active .editor-area {
 }
 
 @media (max-width: 760px) {
-  .slash-hint { display: none; }
-  .slash-item { grid-template-columns: 32px minmax(0, 1fr); }
+  .slash-item { grid-template-columns: 30px minmax(0, 1fr); }
   .pane .tab { min-width: 72px; }
 }

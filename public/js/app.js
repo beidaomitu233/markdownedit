@@ -1097,13 +1097,11 @@
   function stepZoom(delta) {
     if (!delta) {
       applyZoom(1);
-      showToast('内容缩放已重置为 100%');
       return;
     }
     const at = ZOOM_STEPS.indexOf(state.zoom);
     const next = Math.min(ZOOM_STEPS.length - 1, Math.max(0, (at < 0 ? 2 : at) + delta));
     applyZoom(ZOOM_STEPS[next]);
-    showToast(`内容缩放 ${Math.round(state.zoom * 100)}%`);
   }
 
   function applyTheme(theme) {
@@ -1582,7 +1580,6 @@
       await refreshTree();
       renderAllTabs();
       updateStatus();
-      showToast(`已移动到 ${toDir || '根目录'}`);
     } catch (e) {
       showToast(`移动失败：${e.message}`, 'error', 5000);
     } finally {
@@ -2674,6 +2671,10 @@
       pane.blockObserver.disconnect();
       pane.blockObserver = null;
     }
+    if (pane.widthObserver) {
+      pane.widthObserver.disconnect();
+      pane.widthObserver = null;
+    }
     clearTimeout(pane.flushTimer);
     pane.flushTimer = null;
     clearTimeout(pane.uiTimer);
@@ -2960,6 +2961,43 @@
       },
     });
     watchRenderedBlocks(pane);
+    watchHostWidth(pane);
+  }
+
+  /**
+   * Vditor computes the writing column's inline padding only in a window
+   * resize handler, so collapsing the file sidebar — which widens the editor
+   * container without touching the window — left the old narrow padding in
+   * place and the text sat off-centre. Observe the host width and re-run the
+   * same computation ourselves (10px vertical; horizontal is whatever keeps
+   * the centered column honest: max(35px, (container - 800)/2), matching
+   * Vditor's own formula with its default preview.maxWidth of 800).
+   */
+  function watchHostWidth(pane) {
+    if (!pane?.host || typeof ResizeObserver !== 'function') return;
+    const surface = () => pane.host.querySelector('.vditor-wysiwyg, .vditor-ir');
+    let lastWidth = 0;
+    pane.widthObserver = new ResizeObserver(
+      debounce(() => {
+        const el = surface();
+        if (!el) return;
+        const w = pane.host.clientWidth;
+        if (!w || w === lastWidth) return;
+        lastWidth = w;
+        const side = Math.max(35, Math.round((w - 800) / 2));
+        el.style.padding = `10px ${side}px`;
+      }, 80)
+    );
+    pane.widthObserver.observe(pane.host);
+  }
+
+  /** Coalesce a callback; separate from schedulePaneEnhancements' timer field */
+  function debounce(fn, ms) {
+    let t = null;
+    return (...args) => {
+      clearTimeout(t);
+      t = setTimeout(() => fn(...args), ms);
+    };
   }
 
   /**
@@ -3790,7 +3828,6 @@
     e.stopPropagation();
     document.execCommand('createLink', false, /^www\./i.test(text) ? `https://${text}` : text);
     onVditorInput(pane);
-    showToast('已把选中文字变成链接');
     return true;
   }
 
@@ -4663,6 +4700,25 @@
     }
   }
 
+  /**
+   * The one 打开 entry point: a combined dialog picks either a folder or a
+   * file and this routes by kind. Browser builds fall back to the folder modal.
+   */
+  async function openAnything() {
+    if (!isDesktopApp() || typeof window.desktop.pickPath !== 'function') {
+      openFolderModal();
+      return;
+    }
+    try {
+      const picked = await window.desktop.pickPath();
+      if (!picked) return;
+      if (picked.kind === 'dir') await confirmOpenFolder(picked.path);
+      else await openExternalFile(picked.path);
+    } catch (e) {
+      showToast(`打开失败：${e.message || e}`, 'error', 5000);
+    }
+  }
+
   function closeFolderModal() {
     el.folderModal.hidden = true;
   }
@@ -5439,14 +5495,11 @@
       showToast('替换结果与原文相同，未做修改');
       return;
     }
-    const count = docFind.matches.length;
     if (!(await confirmFindEdit(pane, out))) return;
     if (!findOffsetsStillValid(pane)) return;
     if (!applyFindEdit(pane, out)) return;
-    showToast(`已替换 ${count} 处`);
     afterFindEdit(pane, 0);
   }
-
   /** Seed the query from a short single-line selection, like every editor does */
   function findSelectionSeed(pane) {
     if (!pane) return '';
@@ -6652,8 +6705,9 @@
     bindPalette();
     $('#btn-toggle-sidebar')?.addEventListener('click', toggleSidebar);
     $('#btn-save')?.addEventListener('click', () => saveActive());
-    $('#btn-open-file')?.addEventListener('click', openSingleFile);
-    $('#btn-open-folder')?.addEventListener('click', openFolderModal);
+    $('#btn-open-anything')?.addEventListener('click', openAnything);
+    // Welcome screen keeps the explicit pair: first-run users benefit from
+    // seeing both options before a workspace exists.
     $('#btn-welcome-file')?.addEventListener('click', openSingleFile);
     $('#btn-welcome-folder')?.addEventListener('click', openFolderModal);
     $('#btn-welcome-open')?.addEventListener('click', openFolderModal);
@@ -7199,6 +7253,7 @@
     range: null,
     items: [],
     index: 0,
+    query: '',
     blockId: null,
   };
 
@@ -7207,36 +7262,14 @@
     const menu = document.createElement('div');
     menu.className = 'slash-menu';
     menu.hidden = true;
-    menu.innerHTML =
-      '<input class="slash-search" type="text" placeholder="输入关键词" ' +
-      'spellcheck="false" autocomplete="off" aria-label="筛选格式" />' +
-      '<div class="slash-list" role="listbox"></div>';
+    // Feishu-style: the list opens directly on "/" — no filter box. Typing
+    // after the slash filters in place (see openSlashMenu's keydown bridge).
+    menu.innerHTML = '<div class="slash-list" role="listbox"></div>';
     document.body.appendChild(menu);
     slash.el = menu;
-    slash.input = menu.querySelector('.slash-search');
+    slash.input = null;
     slash.list = menu.querySelector('.slash-list');
 
-    slash.input.addEventListener('input', () => {
-      slash.index = 0;
-      renderSlashMenu();
-    });
-    slash.input.addEventListener('keydown', (event) => {
-      if (event.key === 'ArrowDown') {
-        event.preventDefault();
-        slash.index = Math.min(slash.index + 1, slash.items.length - 1);
-        renderSlashMenu();
-      } else if (event.key === 'ArrowUp') {
-        event.preventDefault();
-        slash.index = Math.max(0, slash.index - 1);
-        renderSlashMenu();
-      } else if (event.key === 'Enter') {
-        event.preventDefault();
-        runSlashCommand(slash.items[slash.index]);
-      } else if (event.key === 'Escape') {
-        event.preventDefault();
-        closeSlashMenu({ restore: true, literal: true });
-      }
-    });
     slash.list.addEventListener('mousedown', (event) => event.preventDefault());
     slash.list.addEventListener('click', (event) => {
       const row = event.target.closest('[data-command]');
@@ -7247,7 +7280,7 @@
   }
 
   function renderSlashMenu() {
-    const query = (slash.input?.value || '').trim().toLowerCase();
+    const query = (slash.query || '').trim().toLowerCase();
     slash.items = SLASH_COMMANDS.filter((item) =>
       `${item.title} ${item.keywords || ''}`.toLowerCase().includes(query)
     );
@@ -7278,10 +7311,7 @@
       const text = document.createElement('span');
       text.className = 'slash-title';
       text.textContent = item.title;
-      const hint = document.createElement('span');
-      hint.className = 'slash-hint';
-      hint.textContent = item.hint;
-      row.append(icon, text, hint);
+      row.append(icon, text);
       row.addEventListener('mouseenter', () => {
         slash.index = index;
         slash.list.querySelectorAll('.slash-item').forEach((node, at) => {
@@ -7318,13 +7348,70 @@
     slash.range = range;
     slash.blockId = blockAtSelection(pane)?.id || null;
     const menu = ensureSlashMenu();
-    slash.input.value = '';
+    slash.query = '';
     slash.index = 0;
     renderSlashMenu();
     menu.hidden = false;
     positionSlashMenu(range, pane);
-    slash.input.focus();
+    // Focus stays in the editor: the caret is the anchor the inserted block
+    // lands on. Keys typed after "/" filter the list (bridge below), arrows /
+    // Enter pick, Esc restores the literal slash.
+    richSurface(pane)?.focus();
+    restoreSlashSelection();
     return true;
+  }
+
+  /**
+   * Keyboard bridge while the menu is open: printable keys extend the filter
+   * query (Feishu behaviour — no separate search box to steal focus), arrows
+   * move the highlight, Enter inserts, Esc/Backspace-to-empty close it.
+   */
+  function setupSlashKeyBridge() {
+    document.addEventListener(
+      'keydown',
+      (event) => {
+        if (slash.el?.hidden || !slash.pane) return;
+        if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) {
+          if (event.key !== 'Escape') return;
+        }
+        if (event.key === 'ArrowDown') {
+          event.preventDefault();
+          event.stopPropagation();
+          slash.index = Math.min(slash.index + 1, Math.max(0, slash.items.length - 1));
+          renderSlashMenu();
+        } else if (event.key === 'ArrowUp') {
+          event.preventDefault();
+          event.stopPropagation();
+          slash.index = Math.max(0, slash.index - 1);
+          renderSlashMenu();
+        } else if (event.key === 'Enter') {
+          event.preventDefault();
+          event.stopPropagation();
+          runSlashCommand(slash.items[slash.index]);
+        } else if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          closeSlashMenu({ restore: true, literal: true });
+        } else if (event.key === 'Backspace') {
+          if (!slash.query) {
+            closeSlashMenu({ restore: true, literal: true });
+            return;
+          }
+          slash.query = slash.query.slice(0, -1);
+          slash.index = 0;
+          renderSlashMenu();
+          event.preventDefault();
+          event.stopPropagation();
+        } else if (event.key.length === 1 && !event.ctrlKey) {
+          slash.query += event.key.toLowerCase();
+          slash.index = 0;
+          renderSlashMenu();
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      },
+      true
+    );
   }
 
   function closeSlashMenu({ restore = false, literal = false } = {}) {
@@ -7487,7 +7574,7 @@
     else sibling.after(node);
     onVditorInput(pane);
     schedulePaneEnhancements(pane);
-    showToast(direction < 0 ? '块已上移' : '块已下移');
+    // No toast: the block visibly moved. Silence is the success signal.
     return true;
   }
 
@@ -7579,7 +7666,6 @@
       else target.before(pane.draggingBlock);
       onVditorInput(pane);
       schedulePaneEnhancements(pane);
-      showToast('块已移动');
     });
   }
 
@@ -7711,6 +7797,8 @@
       },
       true
     );
+    // Filter / pick keys while the card is open — the editor keeps focus.
+    setupSlashKeyBridge();
     document.addEventListener('mousedown', (event) => {
       if (slash.el && !slash.el.hidden && !slash.el.contains(event.target)) closeSlashMenu();
     });
@@ -7786,29 +7874,34 @@
   }
 
   function relocateWorkspaceActions() {
-    const actions = $('.titlebar-actions');
-    const anchor = $('#btn-export') || $('#btn-theme');
-    const strip = $('.side-head-actions');
-    if (!actions || !anchor) return;
-    const specs = [
-      { id: '#btn-open-file', title: '打开单个文件 (Ctrl+Shift+N)', label: '📄' },
-      { id: '#btn-open-folder', title: '打开文件夹 (Ctrl+O)', label: '📂' },
-      { id: '#btn-new-file', title: '新建文件 (Ctrl+N)', label: '＋' },
-      { id: '#btn-refresh', title: '刷新文件树', label: '↻' },
-    ];
-    for (const spec of specs) {
-      // Move the original nodes rather than rebuild them: `el.btnNewFile` /
-      // `el.btnRefresh` and the click handlers bound later in bindEvents both
-      // resolve by id, so relocation must not replace the elements.
-      const node = $(spec.id) || strip?.querySelector(spec.id);
-      if (!node) continue;
-      node.classList.add('ghost-btn', 'sm', 'workspace-action');
-      node.hidden = false;
-      node.title = spec.title;
-      node.textContent = spec.label;
-      actions.insertBefore(node, anchor);
+    // One 打开 button (file or folder — the dialog decides), sitting on the
+    // left of the title bar next to 设置, where Feishu/VS Code put primary
+    // open actions. 新建 / 刷新 stay in the sidebar's hover strip.
+    const drag = $('.titlebar-drag');
+    const settings = $('#btn-settings');
+    if (!drag || !settings) return;
+
+    let openBtn = $('#btn-open-anything');
+    if (!openBtn) {
+      openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.id = 'btn-open-anything';
+      openBtn.className = 'ghost-btn sm';
+      openBtn.addEventListener('click', () => {
+        openAnything().catch((e) => showToast(`打开失败：${e.message || e}`, 'error', 5000));
+      });
     }
-    strip?.remove();
+    openBtn.title = '打开文件或文件夹 (Ctrl+O)';
+    openBtn.textContent = '📂';
+    openBtn.hidden = false;
+    drag.insertBefore(openBtn, settings);
+
+    // The old separate 📄 / 📂 buttons are superseded; remove them so the
+    // handlers bound by id in bindEvents cannot resurrect dead entries.
+    // 新建 / 刷新 keep their strip (hover-revealed above the tree).
+    for (const id of ['#btn-open-file', '#btn-open-folder']) {
+      $(id)?.remove();
+    }
   }
 
   /**
