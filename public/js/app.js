@@ -663,6 +663,7 @@
     const doc = history.path ? state.docs.get(history.path) : null;
     if (!doc || !history.content) return;
     doc.content = history.content;
+    doc.inputDirty = false;
     let owner = null;
     for (const pane of state.panes) {
       if (pane.activePath !== doc.path) continue;
@@ -990,7 +991,12 @@
   }
 
   function isDirty(doc) {
-    return doc && doc.content !== doc.savedContent;
+    if (!doc) return false;
+    // inputDirty: keystrokes that are still on screen but not yet serialized
+    // into doc.content (the flush below trails typing by a fraction of a
+    // second). Comparing buffers alone would report "clean" mid-typing and
+    // markDocChanged would then clear the crash draft under the user's hands.
+    return doc.inputDirty === true || doc.content !== doc.savedContent;
   }
 
   function anyDirtyForPath(path) {
@@ -2104,19 +2110,71 @@
     for (const pane of state.panes) renderPaneTabs(pane);
   }
 
+  /*
+   * DOM → markdown serialization is O(document) (lute walks the whole
+   * contenteditable), so it must not run per keystroke: on a tens-of-thousands-
+   * character document that was the freeze. Instead every input only marks the
+   * buffer stale and schedules one shared flush; a burst of typing costs a
+   * single serialization at the end, and consumers that need fresh bytes
+   * (draft write, autosave, save, quit) call flushDoc() first — the same
+   * "defer + coalesce" pattern SiYuan's Protyle uses for its transactions.
+   */
+  const FLUSH_IDLE_MS = 240;
+  const FLUSH_MAX_WAIT_MS = 800;
+
+  /** Serialize one pane's editor into its doc buffer. Returns the md or null. */
   function flushPane(pane) {
-    if (!pane.activePath) return;
+    if (!pane.activePath) return null;
     const doc = state.docs.get(pane.activePath);
-    if (!doc) return;
+    if (!doc) return null;
     // Another pane holds the authoritative view of this doc — flushing this
     // one would roll its edits back (bulk flush loops iterate every pane).
-    if (doc.editedInPaneId && doc.editedInPaneId !== pane.id) return;
+    if (doc.editedInPaneId && doc.editedInPaneId !== pane.id) return doc.content;
     const md = markdownFromPane(pane);
-    if (typeof md === 'string') doc.content = md;
+    if (typeof md === 'string') {
+      doc.content = md;
+      doc.inputDirty = false;
+    }
+    return md;
   }
 
   function flushAllPanes() {
     for (const pane of state.panes) flushPane(pane);
+  }
+
+  /** Serialize a doc's owning editor now; used by anything reading the buffer */
+  function flushDoc(doc) {
+    if (!doc || !doc.inputDirty) return;
+    const owner =
+      state.panes.find((p) => p.id === doc.editedInPaneId && p.activePath === doc.path) ||
+      state.panes.find((p) => p.activePath === doc.path);
+    if (!owner) {
+      doc.inputDirty = false;
+      return;
+    }
+    flushPane(owner);
+  }
+
+  /**
+   * The single serialization point behind typing. Runs markdownFromPane once
+   * per quiet gap (or FLUSH_MAX_WAIT_MS into continuous typing), then feeds the
+   * result to everything downstream — outline parsing included — so no consumer
+   * ever serializes the editor a second time.
+   */
+  function schedulePaneFlush(pane) {
+    if (!pane || !pane.activePath) return;
+    clearTimeout(pane.flushTimer);
+    const doc = state.docs.get(pane.activePath);
+    if (!doc.deadlineAt) doc.deadlineAt = Date.now() + FLUSH_MAX_WAIT_MS;
+    const wait = Math.max(0, Math.min(FLUSH_IDLE_MS, doc.deadlineAt - Date.now()));
+    pane.flushTimer = setTimeout(() => {
+      const d = state.docs.get(pane.activePath);
+      if (!d || d !== doc) return;
+      d.deadlineAt = 0;
+      flushPane(pane);
+      updateOutlineFromDoc(d);
+      updateWordCount(d);
+    }, wait);
   }
 
   /**
@@ -2253,6 +2311,7 @@
       if (closed) {
         clearTimeout(closed.draftTimer);
         clearTimeout(closed.autosaveTimer);
+        clearTimeout(closed.wordsTimer);
       }
       state.docs.delete(path);
       // user consciously closed (and confirmed discarding if dirty) — draft must not resurrect
@@ -2615,6 +2674,10 @@
       pane.blockObserver.disconnect();
       pane.blockObserver = null;
     }
+    clearTimeout(pane.flushTimer);
+    pane.flushTimer = null;
+    clearTimeout(pane.uiTimer);
+    pane.uiTimer = null;
     // The selection bar points at DOM that is about to disappear
     if (formatBar.pane === pane) hideFormatBar();
     if (pane.vditor) {
@@ -2687,7 +2750,9 @@
       if (!pane.activePath) return;
       const doc = state.docs.get(pane.activePath);
       if (!doc) return;
+      // textarea .value is a plain string read — no serialization, safe per key
       doc.content = ta.value;
+      doc.inputDirty = false;
       markDocChanged(pane, doc);
     });
     ta.addEventListener('scroll', () => onPaneScroll(pane), { passive: true });
@@ -2702,10 +2767,13 @@
    * Above this many characters, WYSIWYG is not offered.
    *
    * Two reasons, and the second is the important one:
-   *   - cost: every keystroke runs the whole document through lute
-   *     (markdown → DOM → markdown) plus a re-highlight. Past a couple of
-   *     hundred thousand characters that is seconds per keypress — the editor
-   *     looks hung, while the crash-draft timer keeps firing into a frozen UI.
+   *   - mount cost: Vditor parses the whole document into a contenteditable DOM
+   *     and re-reconciles it on every input. Past a few tens of thousands of
+   *     characters the initial parse alone stalls the window for seconds and the
+   *     undo stack doubles memory. The flush debounce below keeps typing from
+   *     adding per-keystroke serialization on top, but the DOM itself stays
+   *     O(document) — only a windowed renderer (a Protyle-style block viewport)
+   *     would remove that, which is a different editor architecture.
    *   - safety: this is exactly the size at which the round-trip save guard
    *     gives up (GUARD_MAX_CHARS), because the check itself is too slow to run
    *     on the UI thread. Editing in WYSIWYG *without* that guard is the one
@@ -2715,9 +2783,6 @@
    * Counted in characters, not bytes: the cost tracks character count, and for
    * CJK text the two differ by 3x.
    */
-  // Vditor's full-document WYSIWYG reconciliation becomes visibly expensive
-  // well before the save guard's 200k ceiling. At 50k characters, use the
-  // virtualized native textarea path so opening and typing stay responsive.
   const RICH_EDIT_MAX_CHARS = 50000;
 
   function tooBigForRichEdit(doc, content) {
@@ -2858,10 +2923,9 @@
       },
       input() {
         onVditorInput(pane);
-        requestAnimationFrame(() => {
-          fixRenderedImages(pane);
-          attachCodeCopyButtons(pane);
-        });
+        // fixRenderedImages scans every <img> in the document — O(doc) per
+        // keystroke on image-heavy files. Only newly rendered previews need it,
+        // and those arrive with the block observer; coalesce via its debounce.
       },
       after() {
         const root = mount;
@@ -2915,6 +2979,10 @@
     pane.host
       .querySelectorAll('.vditor-wysiwyg__preview .vditor-copy')
       .forEach((node) => node.remove());
+    // Newly rendered previews can carry <img>/<code> that need their srcs and
+    // copy buttons fixed up; this observer path is where those renders land, so
+    // it is the one place the per-input scans must run.
+    fixRenderedImages(pane);
     refreshBlockModel(pane);
     schedulePaneEnhancements(pane);
   }
@@ -2924,22 +2992,19 @@
    * language switch), and its own `input` callback is debounced — cleaning up
    * only from there would leave stale shells in the DOM that `getValue()` then
    * has to serialize. Observing the editor catches every path at once.
+   *
+   * The observer itself is coalesced (120ms): during a large mount Vditor
+   * inserts previews block-by-block, and reacting to every batch re-scans the
+   * whole document through syncRenderedBlocks.
    */
   function watchRenderedBlocks(pane) {
     if (!pane?.host || typeof MutationObserver !== 'function') return;
-    const observer = new MutationObserver((records) => {
-      const touched = records.some((rec) =>
-        [...rec.addedNodes].some(
-          (node) =>
-            node.nodeType === 1 &&
-            (node.classList.contains('vditor-wysiwyg__preview') ||
-              node.querySelector('.vditor-wysiwyg__preview'))
-        )
-      );
-      if (touched) syncRenderedBlocks(pane);
+    let observerTimer = null;
+    pane.blockObserver = new MutationObserver(() => {
+      clearTimeout(observerTimer);
+      observerTimer = setTimeout(() => syncRenderedBlocks(pane), 120);
     });
-    observer.observe(pane.host, { childList: true, subtree: true });
-    pane.blockObserver = observer;
+    pane.blockObserver.observe(pane.host, { childList: true, subtree: true });
   }
 
   /** Hover copy button for fenced code blocks, mounted outside contenteditable. */
@@ -2966,33 +3031,43 @@
     if (!pane.vditor || !pane.activePath) return;
     const doc = state.docs.get(pane.activePath);
     if (!doc) return;
-    const md = markdownFromPane(pane);
-    if (typeof md === 'string') doc.content = md;
+    // No getValue() here: serializing the whole document per keystroke was the
+    // large-document freeze. Mark the buffer stale; schedulePaneFlush writes
+    // the bytes back once per burst, before anything needs them.
+    doc.inputDirty = true;
     markDocChanged(pane, doc);
-    schedulePaneEnhancements(pane);
   }
 
-  /** Shared dirty pipeline: UI refresh + crash draft + optional autosave */
+  /** Shared dirty pipeline: cheap per keystroke, deferred work coalesced */
   function markDocChanged(pane, doc) {
     // The pane that produced this edit owns the buffer; other panes showing the
     // same doc hold a stale view and must not flush over it.
     doc.editedInPaneId = pane.id;
     el.btnSave.disabled = !isDirty(doc);
-    renderPaneTabs(pane);
-    // Markers only: rebuilding the whole tree on every keystroke was the P3
-    // "每敲一字全量重建文件树" item.
-    refreshTreeMarkers();
-    updateStatus();
+    // Tab dirty-dots and tree markers are pure DOM rebuilds; on a big workspace
+    // they cost real time per keystroke. They only ever flip clean↔dirty, so a
+    // short debounce loses nothing — scheduleDocUiRefresh flips them for real.
+    if (!pane.uiTimer) {
+      pane.uiTimer = setTimeout(() => {
+        pane.uiTimer = null;
+        renderPaneTabs(pane);
+        refreshTreeMarkers();
+      }, 150);
+    }
 
-    // Timers live on the doc, not globally — editing doc B must not cancel
-    // doc A's pending draft write / autosave.
+    // Serialization + word count + outline all hang off one flush (see
+    // schedulePaneFlush); these timers must observe flushed bytes, so each one
+    // re-schedules the flush to land first. The draft ceiling is what keeps a
+    // continuous burst from pushing its crash guarantee past DRAFT_MAX_WAIT_MS.
     clearTimeout(doc.draftTimer);
     if (isDirty(doc)) {
-      // Debounce, but with a hard ceiling: continuous typing must not push the
-      // draft write past DRAFT_MAX_WAIT_MS, or a crash mid-burst finds nothing.
+      schedulePaneFlush(pane);
       if (!doc.draftDeadline) doc.draftDeadline = Date.now() + DRAFT_MAX_WAIT_MS;
       const wait = Math.max(0, Math.min(DRAFT_IDLE_MS, doc.draftDeadline - Date.now()));
-      doc.draftTimer = setTimeout(() => writeDraft(doc), wait);
+      doc.draftTimer = setTimeout(() => {
+        flushDoc(doc);
+        writeDraft(doc);
+      }, wait);
     } else {
       // undo back to the saved state — a stale draft would trigger a bogus
       // "unsaved draft found" prompt on next open
@@ -3009,9 +3084,35 @@
         if (d === doc && isDirty(d)) saveDoc(d, { silent: true });
       }, state.autosaveDelay);
     }
+  }
 
-    clearTimeout(state.outlineTimer);
-    state.outlineTimer = setTimeout(updateOutline, 200);
+  /**
+   * Word count without allocating a stripped copy of the whole document — the
+   * old `text.replace(/\s+/g, '').length` copied every byte of a large file on
+   * every call. Counted in code points, matching Array/String length semantics
+   * closely enough for a status bar while skipping whitespace in one pass.
+   */
+  function countChars(text) {
+    let n = 0;
+    for (const ch of String(text || '')) {
+      if (!/\s/.test(ch)) n++;
+    }
+    return n;
+  }
+
+  /** Status-bar word count, refreshed from the buffer at most once a second */
+  function updateWordCount(doc) {
+    if (!doc) return;
+    if (!doc.wordsTimer) {
+      doc.wordsTimer = setTimeout(() => {
+        doc.wordsTimer = null;
+        if (state.docs.get(doc.path) === doc && getActiveDoc() === doc) {
+          el.statusWords.textContent = doc.mediaKind
+            ? formatBytes(doc.size)
+            : `${countChars(doc.content)} 字`;
+        }
+      }, 1000);
+    }
   }
 
   /** Load content into whichever editor kind the pane is running */
@@ -3036,7 +3137,9 @@
     // later flush of this empty pane wipe the buffer.
     if (!pane.vditor && !pane.plainEl) return;
     const shared = state.panes.filter((p) => p.activePath === pane.activePath).length > 1;
-    if (shared) {
+    if (shared && !doc.inputDirty) {
+      // Buffer is current (the owning pane flushes on a debounce); compare
+      // against it instead of serializing this pane on every activation.
       const cur = markdownFromPane(pane);
       if (typeof cur === 'string' && cur !== doc.content) setPaneContent(pane, doc.content);
     }
@@ -3095,6 +3198,10 @@
    */
   async function saveDoc(doc, { silent = false, force = false, quitting = false } = {}) {
     if (!doc || !isDirty(doc)) return true;
+    // The buffer may trail the editor mid-burst; the guard and the PUT below
+    // must see exactly what is on screen.
+    flushDoc(doc);
+    if (!isDirty(doc)) return true;
 
     // Manual saves still explain a risky parser round-trip. Unsafe automatic
     // writes pause silently and keep the crash draft; quitting stays conservative.
@@ -3169,6 +3276,7 @@
       // the file, so the version worth keeping is the one that just disappeared.
       const replaced = doc.savedContent;
       doc.savedContent = sent;
+      doc.inputDirty = false;
       doc.mtime = res.mtime;
       doc.externalNotice = false;
       doc.autosavePaused = false;
@@ -3687,29 +3795,33 @@
   }
 
   // ───────── Outline (left panel) ─────────
-  function updateOutline() {
-    if (!el.outlineList) return;
-    const pane = getActivePane();
-    const doc = getActiveDoc();
-    el.outlineList.innerHTML = '';
-    if (!doc) {
-      el.outlineList.innerHTML = '<div class="outline-empty">—</div>';
-      return;
-    }
-    if (!isMarkdownPath(doc.path)) {
-      el.outlineList.innerHTML = '<div class="outline-empty">—</div>';
-      return;
-    }
-    let md = doc.content;
-    if (pane && pane.vditor) {
-      const fromPane = markdownFromPane(pane);
-      if (typeof fromPane === 'string') md = fromPane;
-    }
+  /**
+   * Rebuild the outline from a markdown string. Cheap to call: the heading
+   * signature check means an edit that does not touch heading structure leaves
+   * the DOM alone entirely (SiYuan's operationsMayChangeOutline idea) — only
+   * real structure changes re-create the item list.
+   */
+  let lastOutlineKey = '';
+
+  function updateOutlineFromDoc(doc) {
+    if (!el.outlineList || !doc) return;
+    // The outline is invisible while unpinned — parsing thousands of lines for
+    // nobody is pure waste; it refreshes on open instead.
+    if (!isOutlineOpen()) return;
+    const md = doc.content || '';
     const items = parseHeadings(md);
+    const key = `${doc.path}:${items.map((i) => `${i.level}${i.text}`).join('\u0001')}`;
+    if (key === lastOutlineKey) {
+      syncOutlineActive();
+      return;
+    }
+    lastOutlineKey = key;
+    el.outlineList.innerHTML = '';
     if (!items.length) {
       el.outlineList.innerHTML = '<div class="outline-empty">—</div>';
       return;
     }
+    const frag = document.createDocumentFragment();
     items.forEach((item, idx) => {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -3720,11 +3832,32 @@
         $$('.outline-item', el.outlineList).forEach((n) => n.classList.remove('active'));
         btn.classList.add('active');
         // by position, not by text — documents repeat headings
-        scrollToHeading(pane, idx);
+        scrollToHeading(getActivePane(), idx);
       });
-      el.outlineList.appendChild(btn);
+      frag.appendChild(btn);
     });
+    el.outlineList.appendChild(frag);
     syncOutlineActive();
+  }
+
+  function updateOutline() {
+    if (!el.outlineList) return;
+    const doc = getActiveDoc();
+    el.outlineList.innerHTML = '';
+    lastOutlineKey = '';
+    if (!doc || !isMarkdownPath(doc.path)) {
+      el.outlineList.innerHTML = '<div class="outline-empty">—</div>';
+      return;
+    }
+    // Buffer bytes may trail the editor mid-typing; serialize once, here, so
+    // opening/switching shows current headings without waiting for the flush.
+    const pane = getActivePane();
+    if (pane && pane.vditor && doc.inputDirty) {
+      const md = markdownFromPane(pane);
+      if (typeof md === 'string') doc.content = md;
+      doc.inputDirty = false;
+    }
+    updateOutlineFromDoc(doc);
   }
 
   /**
@@ -4602,10 +4735,10 @@
     }
     const dirty = isDirty(doc);
     el.statusDirty.textContent = dirty ? '未保存' : '';
-    const text = doc.content || '';
-    el.statusWords.textContent = doc.mediaKind
-      ? formatBytes(doc.size)
-      : `${text.replace(/\s+/g, '').length} 字`;
+    // Word count is refreshed by updateWordCount on the flush cycle — doing it
+    // here would rescan the whole document on every keystroke.
+    if (doc.mediaKind) el.statusWords.textContent = formatBytes(doc.size);
+    else if (!el.statusWords.textContent) el.statusWords.textContent = `${countChars(doc.content)} 字`;
     if (el.windowTitle) el.windowTitle.textContent = doc.name;
     if (el.dirtyDot) el.dirtyDot.hidden = !dirty;
     el.statusBar?.classList.toggle('has-dirty', dirty);
@@ -4911,12 +5044,19 @@
     return el.findInput ? el.findInput.value : '';
   }
 
-  /** Live editor text; falls back to the buffer when the editor can't serialize */
+  /** Live editor text; serializes only when the buffer trails the editor */
   function findSourceText(pane) {
     if (!pane || !pane.activePath) return null;
-    const md = markdownFromPane(pane);
-    if (typeof md === 'string') return md;
     const doc = state.docs.get(pane.activePath);
+    if (doc && !doc.inputDirty) return doc.content;
+    const md = markdownFromPane(pane);
+    if (typeof md === 'string') {
+      if (doc) {
+        doc.content = md;
+        doc.inputDirty = false;
+      }
+      return md;
+    }
     return doc ? doc.content : null;
   }
 
@@ -5186,6 +5326,8 @@
     const doc = pane.activePath ? state.docs.get(pane.activePath) : null;
     if (!doc) return false;
     doc.content = next;
+    // The buffer was just written directly — there is nothing pending to flush
+    doc.inputDirty = false;
     if (!setPaneContent(pane, next)) return false;
     markDocChanged(pane, doc);
     // setValue() re-renders the document: image srcs and the copy buttons must
@@ -5204,7 +5346,10 @@
       if (pane.vditor && pane.activePath) {
         const doc = state.docs.get(pane.activePath);
         const md = markdownFromPane(pane);
-        if (doc && typeof md === 'string') doc.content = md;
+        if (doc && typeof md === 'string') {
+          doc.content = md;
+          doc.inputDirty = false;
+        }
       }
       refreshFind({ index, reveal: true });
       if (el.findInput) el.findInput.focus();
@@ -7440,6 +7585,9 @@
 
   function schedulePaneEnhancements(pane) {
     if (!pane) return;
+    // refreshBlockModel walks every top-level block; on a large document it is
+    // real work, and the MutationObserver can queue it repeatedly while Vditor
+    // renders. Coalescing harder (300ms) keeps the cost off the keystroke path.
     clearTimeout(pane.enhancementTimer);
     pane.enhancementTimer = setTimeout(() => {
       if (!pane.host?.isConnected) return;
@@ -7447,7 +7595,7 @@
       pane.host
         .querySelectorAll('.vditor-wysiwyg__preview .vditor-copy')
         .forEach((node) => node.remove());
-    }, 90);
+    }, 300);
   }
 
   function scheduleAllPaneEnhancements() {
