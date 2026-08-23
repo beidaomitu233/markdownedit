@@ -498,6 +498,33 @@ ipcMain.handle('desktop:pickFolder', async () => pickFolder());
 ipcMain.handle('desktop:pickFile', async () => pickMarkdownFile());
 
 /**
+ * One entry point for "open…": a combined dialog where the user picks either a
+ * folder or a markdown file, so the UI needs a single 打开 button instead of a
+ * file/folder pair. Returns { kind: 'dir'|'file', path } or null on cancel.
+ */
+async function pickAnything() {
+  const result = await dialog.showOpenDialog(mainWindow || undefined, {
+    title: '打开文件或文件夹',
+    properties: ['openFile', 'openDirectory', 'createDirectory'],
+    filters: [
+      { name: 'Markdown', extensions: ['md', 'markdown', 'mdx'] },
+      { name: '所有文件', extensions: ['*'] },
+    ],
+  });
+  if (result.canceled || !result.filePaths?.length) return null;
+  const picked = result.filePaths[0];
+  let isDir = false;
+  try {
+    isDir = fs.statSync(picked).isDirectory();
+  } catch {
+    return null;
+  }
+  return { kind: isDir ? 'dir' : 'file', path: picked };
+}
+
+ipcMain.handle('desktop:pickPath', async () => pickAnything());
+
+/**
  * Classify a dropped path so the renderer knows whether to open a workspace or
  * a single document. Read-only and reports nothing but the kind.
  */

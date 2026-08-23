@@ -1886,12 +1886,9 @@ async function checkSlashMenu() {
   });
 
   await check('slash menu: filtering and Enter apply the format', async () => {
-    await client.evaluate(`
-      const input = document.querySelector('.slash-menu .slash-search');
-      input.value = '二级';
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      return true;
-    `);
+    // No filter box any more: typed keys land in the editor and feed the
+    // in-place query (the Feishu-style key bridge); Enter picks the item.
+    await client.type('二级');
     const filtered = await client.waitFor(
       `(() => {
         const items = [...document.querySelectorAll('.slash-menu .slash-item')];
@@ -1900,10 +1897,7 @@ async function checkSlashMenu() {
       4000,
       'the query narrows the list to one command'
     );
-    await client.evaluate(`
-      document.querySelector('.slash-menu .slash-item').click();
-      return true;
-    `);
+    await client.type('\n');
     const applied = await client.waitFor(
       `(() => {
         const menu = document.querySelector('.slash-menu');
@@ -1978,9 +1972,9 @@ async function checkBlockHandles() {
 
 /** P0: the app must be openable — a visible entry plus OS drag & drop. */
 async function checkWorkspaceEntryPoints() {
-  await check('workspace: opening a folder has a visible button', async () => {
+  await check('workspace: opening a file or folder has one visible button', async () => {
     const info = await client.evaluate(`
-      const btn = document.getElementById('btn-open-folder');
+      const btn = document.getElementById('btn-open-anything');
       if (!btn) return null;
       const r = btn.getBoundingClientRect();
       const style = getComputedStyle(btn);
@@ -1988,30 +1982,25 @@ async function checkWorkspaceEntryPoints() {
       // wired button is observable without opening a native dialog.
       const palette = document.getElementById('palette-list');
       return {
-        inTitlebar: !!btn.closest('.titlebar-actions'),
+        inTitlebar: !!btn.closest('.titlebar-drag'),
         visible: r.width > 0 && r.height > 0 && style.visibility !== 'hidden' && style.display !== 'none',
         enabled: !btn.disabled,
         wired: btn.title.includes('Ctrl+O') && !!palette,
-        siblings: ['btn-open-file', 'btn-new-file', 'btn-refresh'].filter((id) => {
-          const n = document.getElementById(id);
-          return n && n.getBoundingClientRect().width > 0 && !n.disabled;
-        }),
+        oldButtonsGone: !document.getElementById('btn-open-file') &&
+                        !document.getElementById('btn-open-folder'),
       };
     `);
-    assert(info, '#btn-open-folder is gone from the DOM');
-    assert(info.visible, 'the open-folder button is not visible');
-    assert(info.enabled, 'the open-folder button is disabled');
-    assert(info.inTitlebar, 'the open-folder button is not in the title bar');
-    assert(info.wired, 'the button is not wired to the open-folder command');
-    assert(
-      info.siblings.length === 3,
-      `打开文件 / 新建 / 刷新 did not come along: ${info.siblings.join(', ') || 'none'}`
-    );
+    assert(info, '#btn-open-anything is gone from the DOM');
+    assert(info.visible, 'the open button is not visible');
+    assert(info.enabled, 'the open button is disabled');
+    assert(info.inTitlebar, 'the open button is not on the left of the title bar');
+    assert(info.wired, 'the button is not wired to the open command');
+    assert(info.oldButtonsGone, 'the separate 打开文件 / 打开文件夹 buttons are still present');
     // Deliberately not clicked: on the desktop build this opens the OS folder
     // picker, and a native modal dialog takes focus away from the window for the
     // rest of the run. That the app can actually open a folder is proven by the
     // drop check below and by the recent-folders check above.
-    return `visible and enabled in the title bar, alongside ${info.siblings.join(', ')}`;
+    return 'visible and enabled next to 设置, separate buttons removed';
   });
 
   await check('workspace: dropping a folder from the OS opens it', async () => {
